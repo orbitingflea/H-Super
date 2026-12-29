@@ -69,6 +69,23 @@ impl Receipt {
     fn matches_panel(&self, path: &str, live: &Packed) -> bool {
         self.path == path && self.original.len() == live.len()
     }
+
+    // Ownership follows the actual readback, even if the driver did not
+    // reproduce our requested colors. Persist it before reporting a mismatch.
+    fn confirm(
+        &mut self,
+        observed: Packed,
+        desired: &Packed,
+        persist: impl FnOnce(&Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.applied = observed;
+        self.pending = None;
+        persist(self)?;
+        if !matches_write(&self.applied, desired) {
+            return Err("Panel did not confirm color change".into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) enum Request {
@@ -129,23 +146,20 @@ fn transition(
         _ => decode(&receipt.original),
     };
     let desired = pack(&values);
-    if (restoring && live != desired) || !matches_write(&desired, &live) {
+    let observed = if (restoring && live != desired) || !matches_write(&desired, &live) {
         receipt.applied = live;
         receipt.pending = Some(desired.clone());
         receipt.save()?;
         pipe.write(&mut values)?;
-        receipt.applied = pack(&pipe.current()?);
-        if !matches_write(&receipt.applied, &desired) {
-            return Err("Panel did not confirm color change".into());
-        }
+        pack(&pipe.current()?)
     } else {
-        receipt.applied = live;
+        live
+    };
+    if receipt.pending.is_some() {
+        receipt.confirm(observed, &desired, Receipt::save)?;
     }
     if restoring {
         Receipt::clear()?
-    } else if receipt.pending.take().is_some() {
-        // Includes retry after the write succeeded but confirmation was interrupted.
-        receipt.save()?;
     }
     Ok(())
 }
@@ -156,6 +170,29 @@ pub(super) fn restore(request: Request) -> Result<(), String> {
         transition(&pipe, pipe.current()?, Some(receipt), request)?;
     }
     Ok(())
+}
+
+#[test]
+fn mismatched_readback_remains_recoverable_after_restart() {
+    let desired = vec![[500; 3]];
+    let actual = vec![[900; 3]];
+    let mut record = Receipt {
+        path: "panel".into(),
+        original: vec![[50; 3]],
+        applied: vec![[100; 3]],
+        pending: Some(desired.clone()),
+    };
+    let mut stored = String::new();
+    let result = record.confirm(actual.clone(), &desired, |r| {
+        stored = serde_json::to_string(r).unwrap();
+        Ok(())
+    });
+    assert!(result.is_err());
+    let saved: Receipt = serde_json::from_str(&stored).unwrap();
+    assert_eq!(saved.original, vec![[50; 3]]);
+    assert!(saved.owns(&actual));
+    assert!(!saved.owns(&desired));
+    assert!(!saved.owns(&vec![[901; 3]]));
 }
 
 #[test]

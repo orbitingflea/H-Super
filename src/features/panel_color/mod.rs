@@ -114,12 +114,13 @@ impl Intent {
             recovery::apply(&pipe, pipe.current()?, release)?;
             // A readable LUT alone is not enough: the panel must also support
             // generating gamut maps (including native white and Adobe RGB).
-            calibration::build(pipe.path(), Mode::Srgb, true, pipe.edge)?;
+            calibration::load(pipe.path(), mode, true, pipe.edge)?;
         } else {
             let white = registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.NativeWhite")?
                 .unwrap_or(1)
                 != 0;
-            let table = calibration::build(pipe.path(), mode, white, pipe.edge)?;
+            let table = calibration::load(pipe.path(), mode, white, pipe.edge)?
+                .build(mode, white, pipe.edge)?;
             let live = pipe.current()?;
             recovery::apply(&pipe, live, Request::Set(table))?;
         }

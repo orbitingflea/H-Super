@@ -120,7 +120,14 @@ fn samples(body: &str, n: usize) -> Option<Table> {
     .then_some(values)
 }
 
-fn factory(xml: &str, serial: &str, mode: Mode, native_white: bool, n: usize) -> Option<Table> {
+// Factory measurements describe the panel, not the target gamut. Any
+// matching file supplies those; only its own mode can use the supplied LUT.
+pub(super) struct Calibration {
+    panel: Panel,
+    table: Option<Table>,
+}
+
+fn factory(xml: &str, serial: &str, table_size: Option<usize>) -> Option<Calibration> {
     let doc = roxmltree::Document::parse(xml).ok()?;
     let root = doc.root_element();
     let info = root
@@ -135,15 +142,11 @@ fn factory(xml: &str, serial: &str, mode: Mode, native_white: bool, n: usize) ->
     if field("DUT_SN")? != serial {
         return None;
     }
-    if !native_white && mode != Mode::Adobe {
-        if let Some(table) = root
-            .children()
+    let table = table_size.and_then(|n| {
+        root.children()
             .find(|v| v.has_tag_name("GMP_Feature"))
             .and_then(|v| samples(v.text()?, n))
-        {
-            return Some(table);
-        }
-    }
+    });
     let xy = |tag: &str| {
         let mut parts = field(tag)?.split(',');
         Some([
@@ -151,14 +154,15 @@ fn factory(xml: &str, serial: &str, mode: Mode, native_white: bool, n: usize) ->
             parts.next()?.trim().parse().ok()?,
         ])
     };
-    Panel {
+    let panel = Panel {
         primaries: [xy("Origin_Red")?, xy("Origin_Green")?, xy("Origin_Blue")?],
         white: xy("Origin_White")?,
-    }
-    .map(mode, native_white, n)
+    };
+    panel.basis()?;
+    Some(Calibration { panel, table })
 }
 
-fn from_oem(mode: Mode, native_white: bool, n: usize) -> Option<Table> {
+fn from_oem(mode: Mode, native_white: bool, n: usize) -> Option<Calibration> {
     let dir = PathBuf::from(std::env::var_os("SystemRoot")?).join(r"System32\spool\drivers\color");
     let sn = wmi::bios_serial()?;
     let serial = sn.trim();
@@ -169,12 +173,14 @@ fn from_oem(mode: Mode, native_white: bool, n: usize) -> Option<Table> {
     {
         return None;
     }
-    let names = if mode == Mode::P3 {
-        ["P3", "1"]
-    } else {
-        ["sRGB", "0"]
-    };
-    names.into_iter().find_map(|name| {
+    let mut names = [
+        ("sRGB", Mode::Srgb),
+        ("0", Mode::Srgb),
+        ("P3", Mode::P3),
+        ("1", Mode::P3),
+    ];
+    names.sort_by_key(|(_, gamut)| *gamut != mode);
+    names.into_iter().find_map(|(name, gamut)| {
         let path = dir.join(format!("{serial}_display_factory_calibration_{name}.xml"));
         if path.metadata().ok()?.len() > 2_000_000 {
             return None;
@@ -182,17 +188,32 @@ fn from_oem(mode: Mode, native_white: bool, n: usize) -> Option<Table> {
         factory(
             &std::fs::read_to_string(path).ok()?,
             serial,
-            mode,
-            native_white,
-            n,
+            (mode == gamut && !native_white).then_some(n),
         )
     })
 }
 
-pub(super) fn build(path: &str, mode: Mode, native_white: bool, n: usize) -> Result<Table, String> {
+pub(super) fn load(
+    path: &str,
+    mode: Mode,
+    native_white: bool,
+    n: usize,
+) -> Result<Calibration, String> {
     from_oem(mode, native_white, n)
-        .or_else(|| Panel::from_edid(&registry::monitor_edid(path)?)?.map(mode, native_white, n))
+        .or_else(|| {
+            let panel = Panel::from_edid(&registry::monitor_edid(path)?)?;
+            panel.basis()?;
+            Some(Calibration { panel, table: None })
+        })
         .ok_or_else(|| "No matching panel calibration or valid EDID".into())
+}
+
+impl Calibration {
+    pub(super) fn build(self, mode: Mode, native_white: bool, n: usize) -> Result<Table, String> {
+        self.table
+            .or_else(|| self.panel.map(mode, native_white, n))
+            .ok_or_else(|| "Invalid panel color data".into())
+    }
 }
 
 #[cfg(test)]
@@ -226,10 +247,17 @@ mod tests {
             .map(|i| if i == 0 { "0,0,0" } else { "4095,4095,4095" })
             .collect::<Vec<_>>()
             .join(",");
-        let xml=format!("<x><DUTInfo_Feature><DUT_SN>abc</DUT_SN></DUTInfo_Feature><GMP_Feature>{body}</GMP_Feature></x>");
-        assert_eq!(factory(&xml, "abc", Mode::P3, false, 2).unwrap().len(), 8);
-        assert!(factory(&xml, "def", Mode::P3, false, 2).is_none());
-        assert!(factory(&xml, "abc", Mode::P3, true, 2).is_none());
+        let xml=format!("<x><DUTInfo_Feature><DUT_SN>abc</DUT_SN><Origin_White>0.313,0.329</Origin_White><Origin_Red>0.68,0.32</Origin_Red><Origin_Green>0.265,0.69</Origin_Green><Origin_Blue>0.15,0.06</Origin_Blue></DUTInfo_Feature><GMP_Feature>{body}</GMP_Feature></x>");
+        assert_eq!(
+            factory(&xml, "abc", Some(2)).unwrap().table.unwrap().len(),
+            8
+        );
+        assert!(factory(&xml, "def", Some(2)).is_none());
+        let measured = factory(&xml, "abc", None).unwrap();
+        assert!(measured.table.is_none());
+        for mode in [Mode::P3, Mode::Adobe, Mode::Srgb] {
+            assert!(measured.panel.map(mode, true, 3).is_some());
+        }
         assert!(samples(&body.replace("4095", "4096"), 2).is_none());
         assert!(samples(&body, 3).is_none());
     }
@@ -241,7 +269,11 @@ mod tests {
         for mode in [Mode::P3, Mode::Srgb, Mode::Adobe] {
             for white in [false, true] {
                 assert_eq!(
-                    from_oem(mode, white, pipe.edge).unwrap().len(),
+                    from_oem(mode, white, pipe.edge)
+                        .unwrap()
+                        .build(mode, white, pipe.edge)
+                        .unwrap()
+                        .len(),
                     pipe.edge.pow(3)
                 );
             }
