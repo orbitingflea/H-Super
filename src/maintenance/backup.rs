@@ -284,6 +284,8 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
     );
     if !crate::features::app_profiles::is_enabled() {
         crate::features::app_profiles::restore_baseline_if_active();
+    } else {
+        crate::features::app_profiles::start_watcher();
     }
     crate::features::panel_color::changed();
     result

@@ -90,15 +90,20 @@ impl Request {
     }
 }
 
-pub(super) fn apply(pipe: &Pipe, request: Request) -> Result<(), String> {
-    transition(pipe, Receipt::load()?, request)
+pub(super) fn apply(pipe: &Pipe, live: Table, request: Request) -> Result<(), String> {
+    transition(pipe, live, Receipt::load()?, request)
 }
 
-fn transition(pipe: &Pipe, saved: Option<Receipt>, request: Request) -> Result<(), String> {
+fn transition(
+    pipe: &Pipe,
+    live: Table,
+    saved: Option<Receipt>,
+    request: Request,
+) -> Result<(), String> {
     if saved.is_none() && !matches!(request, Request::Set(_)) {
         return Ok(());
     }
-    let live = pack(&pipe.current()?);
+    let live = pack(&live);
     let mut receipt = match saved {
         Some(r) if r.matches_panel(pipe.path(), &live) && (r.owns(&live) || r.original == live) => {
             r
@@ -133,20 +138,22 @@ fn transition(pipe: &Pipe, saved: Option<Receipt>, request: Request) -> Result<(
         if !matches_write(&receipt.applied, &desired) {
             return Err("Panel did not confirm color change".into());
         }
-        receipt.pending = None;
-        if !restoring {
-            receipt.save()?
-        }
+    } else {
+        receipt.applied = live;
     }
     if restoring {
         Receipt::clear()?
+    } else if receipt.pending.take().is_some() {
+        // Includes retry after the write succeeded but confirmation was interrupted.
+        receipt.save()?;
     }
     Ok(())
 }
 
 pub(super) fn restore(request: Request) -> Result<(), String> {
     if let Some(receipt) = Receipt::load()? {
-        transition(&Pipe::open()?, Some(receipt), request)?;
+        let pipe = Pipe::open()?;
+        transition(&pipe, pipe.current()?, Some(receipt), request)?;
     }
     Ok(())
 }

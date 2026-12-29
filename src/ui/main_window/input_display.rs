@@ -1169,14 +1169,14 @@ impl MainWindow {
                 c,
             )]));
         } else {
-            let color_rows = vec![
-                choice_row(
-                    &t("Native"),
-                    Some(&t("Restore the previous panel colors.")),
-                    d.color_mode == "Native",
-                    c,
-                    ctx.message(MainMsg::ColorMode("Native")),
-                ),
+            let native = choice_row(
+                &t("Native"),
+                Some(&t("Restore the previous panel colors.")),
+                d.color_mode == "Native",
+                c,
+                ctx.message(MainMsg::ColorMode("Native")),
+            );
+            let mut color_rows = vec![
                 choice_row(
                     "sRGB",
                     Some(&t("Calibrated sRGB: true colors for the web, photos and office work.")),
@@ -1219,8 +1219,11 @@ impl MainWindow {
                 )]));
             }
             if !d.color_supported {
+                // Releasing an existing override never requires factory data.
+                out.push(grouped_card(vec![native]));
                 out.push(dimmed_card(color_rows, false, c));
             } else {
+                color_rows.insert(0, native);
                 out.push(grouped_card_with_dividers(color_rows, c));
             }
         }

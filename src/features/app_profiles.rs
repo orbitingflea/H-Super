@@ -150,7 +150,9 @@ pub fn list_rules() -> Vec<AppProfileRule> {
 
 pub fn save_rules(rules: &[AppProfileRule]) -> Result<(), String> {
     let json = serde_json::to_string(rules).map_err(|e| format!("Serialize rules failed: {e}"))?;
-    registry::write_hkcu_string(H_SUPER_KEY, "AppProfiles.Rules", Some(&json))
+    registry::write_hkcu_string(H_SUPER_KEY, "AppProfiles.Rules", Some(&json))?;
+    super::panel_color::changed();
+    Ok(())
 }
 
 fn upsert_rule_in(rules: &mut Vec<AppProfileRule>, mut rule: AppProfileRule) -> Result<(), String> {
@@ -246,7 +248,7 @@ where
         performance_mode: None,
         turbo_mode: None,
         refresh_hz: None,
-        color_mode: rule.color_mode.clone(),
+        color_mode: None,
     };
 
     if let Some(ref perf) = rule.performance_mode {
@@ -308,7 +310,11 @@ fn apply_rule(rule: &AppProfileRule) {
         return;
     }
     RESTORE_GEN.fetch_add(1, Ordering::SeqCst);
+    // Always notify on refocus, even if all synchronous settings succeeded.
+    // The panel worker resolves the live rule and owns confirmation/retries.
+    super::panel_color::foreground(Some(&rule.exe_name));
     let mut requested = rule.clone();
+    requested.color_mode = None;
     let (prev_rule, prev_dirty, baseline_snapshot) = {
         let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         if guard
@@ -342,17 +348,6 @@ fn apply_rule(rule: &AppProfileRule) {
     let mut next_applied = prev_rule;
     let mut next_dirty = prev_dirty;
     logger::info(&format!("App profile activated for {}", rule.exe_name));
-    // Color is a desired foreground policy, not a field of the synchronous restore plan.
-    // The panel session owns retries and the durable original table.
-    let previous_color = next_applied.as_ref().and_then(|r| r.color_mode.as_deref());
-    if previous_color != requested.color_mode.as_deref()
-        || (requested.color_mode.is_some()
-            && next_applied
-                .as_ref()
-                .is_none_or(|r| !r.exe_name.eq_ignore_ascii_case(&requested.exe_name)))
-    {
-        super::panel_color::profile(requested.color_mode.as_deref());
-    }
     switch_profile_with(
         &mut next_applied,
         &mut next_dirty,
@@ -417,12 +412,8 @@ fn restore_locked() {
         std::mem::take(&mut *guard)
     };
     state.manual_refresh = false;
-    if state
-        .applied
-        .as_ref()
-        .is_some_and(|r| r.color_mode.is_some())
-    {
-        super::panel_color::profile(None);
+    if state.applied.is_some() {
+        super::panel_color::foreground(None);
     }
     restore_baseline_with(
         &mut state.applied,

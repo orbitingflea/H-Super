@@ -1,4 +1,5 @@
 {
+  "Panel calibration unavailable": "屏幕校色暂不可用",
   "Intel display driver unavailable": "未检测到 Intel 显卡驱动",
   "No matching Intel internal panel": "当前内屏未连接到 Intel 显卡",
   "No usable Intel outputs": "没有可用的 Intel 显示输出",

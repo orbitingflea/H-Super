@@ -1,4 +1,5 @@
 {
+  "Panel calibration unavailable": "Калибровка экрана недоступна",
   "Intel display driver unavailable": "Драйвер Intel недоступен",
   "No matching Intel internal panel": "Встроенный дисплей не подключён к графике Intel",
   "No usable Intel outputs": "Нет доступных выходов Intel",

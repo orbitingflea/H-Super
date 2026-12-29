@@ -3,6 +3,7 @@ mod calibration;
 mod igcl;
 mod recovery;
 
+use super::app_profiles::{self, AppProfileRule};
 use crate::native::registry::{self, H_SUPER_KEY};
 use recovery::Request;
 use std::sync::{
@@ -49,31 +50,39 @@ pub struct Status {
 }
 
 #[derive(Default)]
-struct Intent {
-    app: Option<Mode>,
+enum Intent {
+    #[default]
+    Desktop,
+    Manual,
+    Foreground(String),
 }
 
 enum Event {
     Changed,
     Manual,
-    Profile(Option<Mode>),
+    Foreground(Option<String>),
     Exit(Sender<()>),
 }
 
 impl Intent {
     fn accept(&mut self, event: Event) -> Option<Sender<()>> {
         match event {
-            Event::Profile(mode) => self.app = mode,
-            Event::Manual => self.app = None,
+            Event::Foreground(exe) => *self = exe.map(Self::Foreground).unwrap_or_default(),
+            Event::Manual => *self = Self::Manual,
             Event::Changed => (),
             Event::Exit(done) => return Some(done),
         }
         None
     }
 
-    fn target(&self, saved: u32) -> Result<Mode, String> {
-        if let Some(mode) = self.app {
-            return Ok(mode);
+    fn target(&self, saved: u32, rules: &[AppProfileRule]) -> Result<Mode, String> {
+        if let Self::Foreground(exe) = self {
+            if let Some(mode) = app_profiles::find_matching_rule(rules, exe)
+                .and_then(|rule| rule.color_mode.as_deref())
+                .and_then(|name| Mode::parse(name).ok())
+            {
+                return Ok(mode);
+            }
         }
         match saved {
             0 => Ok(Mode::Native),
@@ -86,21 +95,35 @@ impl Intent {
 
     fn reconcile(&self, status: &mut Status) -> Result<(), String> {
         let pipe = igcl::Pipe::open()?;
-        status.supported = true;
         // Earlier releases wrote Display.ColorMode during setup without touching hardware.
         // Do not infer consent to change color from that legacy recommendation.
-        let mode = self.target(
-            registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.PanelGamut")?.unwrap_or(0),
-        )?;
-        let request = if mode == Mode::Native {
-            Request::Native
+        let saved = registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.PanelGamut")?.unwrap_or(0);
+        let rules = if matches!(self, Self::Foreground(_)) && app_profiles::is_enabled() {
+            app_profiles::list_rules()
+        } else {
+            Vec::new()
+        };
+        let mode = self.target(saved, &rules)?;
+        if mode == Mode::Native {
+            // Releasing a table must not depend on the factory file still existing.
+            let release = if matches!(self, Self::Manual) {
+                Request::Native
+            } else {
+                Request::Fallback
+            };
+            recovery::apply(&pipe, pipe.current()?, release)?;
+            // A readable LUT alone is not enough: the panel must also support
+            // generating gamut maps (including native white and Adobe RGB).
+            calibration::build(pipe.path(), Mode::Srgb, true, pipe.edge)?;
         } else {
             let white = registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.NativeWhite")?
                 .unwrap_or(1)
                 != 0;
-            Request::Set(calibration::build(pipe.path(), mode, white, pipe.edge)?)
-        };
-        recovery::apply(&pipe, request)?;
+            let table = calibration::build(pipe.path(), mode, white, pipe.edge)?;
+            let live = pipe.current()?;
+            recovery::apply(&pipe, live, Request::Set(table))?;
+        }
+        status.supported = true;
         status.mode = mode.name();
         Ok(())
     }
@@ -184,24 +207,29 @@ pub fn changed() {
 
 pub fn set_color_mode(mode: &str) -> Result<(), String> {
     let mode = Mode::parse(mode)?;
+    if mode != Mode::Native && !status().supported {
+        return Err("Panel calibration unavailable".into());
+    }
     registry::write_hkcu_dword(H_SUPER_KEY, "Display.PanelGamut", Some(mode as u32))?;
     send(Event::Manual)
 }
 
 pub fn set_native_white(on: bool) -> Result<(), String> {
+    if !status().supported {
+        return Err("Panel calibration unavailable".into());
+    }
     registry::write_hkcu_flag(H_SUPER_KEY, "Display.NativeWhite", Some(on))?;
     send(Event::Changed)
 }
 
-pub fn profile(mode: Option<&str>) {
-    // An invalid rule must not leave the previous foreground app in control.
-    let _ = send(Event::Profile(mode.and_then(|s| Mode::parse(s).ok())));
+pub fn foreground(exe: Option<&str>) {
+    let _ = send(Event::Foreground(exe.map(str::to_owned)));
 }
 
 // An absent driver, inactive panel or HDR must not trap the uninstaller.
 // The recovery key survives removal and can be retried on the next launch.
 pub fn release() {
-    if let Err(e) = recovery::restore(Request::Native) {
+    if let Err(e) = recovery::restore(Request::Fallback) {
         crate::maintenance::logger::warn(&format!("Color restore deferred: {e}"));
     }
 }
@@ -219,17 +247,28 @@ pub fn stop() {
 #[test]
 fn profile_is_temporary_and_manual_selection_wins() {
     let mut intent = Intent::default();
-    intent.accept(Event::Profile(Some(Mode::Adobe)));
+    let mut rules = vec![AppProfileRule {
+        exe_name: "photo.exe".into(),
+        color_mode: Some("AdobeRGB".into()),
+        performance_mode: None,
+        refresh_hz: None,
+        turbo_mode: None,
+    }];
+    intent.accept(Event::Foreground(Some("photo.exe".into())));
     intent.accept(Event::Changed);
-    assert_eq!(intent.target(1), Ok(Mode::Adobe));
-    intent.accept(Event::Profile(None));
-    assert_eq!(intent.target(1), Ok(Mode::Srgb));
-    intent.accept(Event::Profile(Some(Mode::P3)));
+    assert_eq!(intent.target(1, &rules), Ok(Mode::Adobe));
+    rules[0].color_mode = Some("p3".into());
+    assert_eq!(intent.target(1, &rules), Ok(Mode::P3));
+    assert_eq!(intent.target(1, &[]), Ok(Mode::Srgb));
     intent.accept(Event::Manual);
-    assert_eq!(intent.target(0), Ok(Mode::Native));
+    assert_eq!(intent.target(0, &rules), Ok(Mode::Native));
+    intent.accept(Event::Foreground(Some("photo.exe".into())));
+    assert_eq!(intent.target(0, &rules), Ok(Mode::P3));
+    intent.accept(Event::Foreground(None));
+    assert_eq!(intent.target(1, &rules), Ok(Mode::Srgb));
     assert!(Mode::parse("invalid").is_err());
     for mode in [Mode::Native, Mode::Srgb, Mode::P3, Mode::Adobe] {
         assert_eq!(Mode::parse(mode.name()), Ok(mode));
-        assert_eq!(intent.target(mode as u32), Ok(mode));
+        assert_eq!(intent.target(mode as u32, &[]), Ok(mode));
     }
 }
