@@ -537,6 +537,7 @@ mod tests {
                 color_mode: "Standard".into(),
                 native_white: false,
                 color_supported: false,
+                color_error: None,
                 external_monitor_connected: false,
                 external_only: false,
                 black_curtain_active: false,

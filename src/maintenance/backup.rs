@@ -56,6 +56,7 @@ fn setting_type(name: &str) -> Option<SettingType> {
         | "App.MetricsIntervalSecs"
         | "Clipboard.MaxItems"
         | "Display.ColorMode"
+        | "Display.PanelGamut"
         | "Display.RefreshRate"
         | "GpuOc.CoreMhz"
         | "GpuOc.CpuWattW"
@@ -117,6 +118,7 @@ fn validate_choice(name: &str, value: &BackupValue) -> bool {
                 return false;
             };
             match name {
+                "Display.PanelGamut" => n <= 3,
                 "Light.ScheduleStartHour" | "Light.ScheduleEndHour" => n < 24,
                 "Power.AutoSaverDimDelta" | "Power.BatterySaverThreshold" => n <= 100,
                 "Light.IdleSeconds" => u16::try_from(n).is_ok(),
@@ -275,11 +277,18 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
     // Validate the entire input before writing. A running one-shot charge owns
     // Charge.Once until the charge handler restores the (possibly new) choice.
     let values = read_text(&content)?;
-    apply_values_with(
+    let result = apply_values_with(
         values,
         |name, v| registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
         |name, s| registry::write_hkcu_string(registry::H_SUPER_KEY, name, Some(s)),
-    )
+    );
+    if !crate::features::app_profiles::is_enabled() {
+        crate::features::app_profiles::restore_baseline_if_active();
+    } else {
+        crate::features::app_profiles::start_watcher();
+    }
+    crate::features::panel_color::changed();
+    result
 }
 
 #[cfg(test)]
@@ -288,6 +297,8 @@ mod tests {
 
     #[test]
     fn filters_transient_and_hardware_keys() {
+        assert!(validate_choice("Display.PanelGamut", &BackupValue::Int(3)));
+        assert!(!validate_choice("Display.PanelGamut", &BackupValue::Int(4)));
         assert!(is_choice("App.Theme"));
         assert!(is_choice("App.Language"));
         assert!(is_choice("App.MetricsIntervalSecs"));

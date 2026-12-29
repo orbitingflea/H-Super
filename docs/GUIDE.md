@@ -79,7 +79,7 @@ When **Apply recommended settings** is checked during first install, H-Super app
 - Charge limit: **Home** (40–70%)
 - Keyboard backlight: **Auto** (if supported by your laptop)
 - Refresh rate: **Auto** (fastest on AC, 60 Hz on battery)
-- Color mode: **Display P3** with native white (if Intel `ControlLib.dll` is active)
+- Panel colors are unchanged until you select a mode. On compatible Intel SDR panels, **Native** releases H-Super's adjustment and restores the prior table if still owned. HDR and external displays are not calibrated.
 
 ## Privacy and safety
 

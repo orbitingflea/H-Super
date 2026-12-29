@@ -144,6 +144,33 @@ pub fn has_hklm_key(subkey: &str) -> bool {
     hklm_key_exists(subkey)
 }
 
+pub fn monitor_edid(device_path: &str) -> Option<Vec<u8>> {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_BINARY};
+    let mut parts = device_path.strip_prefix(r"\\?\DISPLAY#")?.split('#');
+    let key = to_wide(&format!(
+        r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{}\{}\Device Parameters",
+        parts.next()?,
+        parts.next()?
+    ));
+    let mut data = vec![0u8; 32768];
+    let mut size = data.len() as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(key.as_ptr()),
+            windows::core::w!("EDID"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    data.truncate(size as usize);
+    Some(data)
+}
+
 pub fn read_hklm_string(subkey: &str, name: &str) -> Option<String> {
     get_hklm_string(subkey, name)
 }

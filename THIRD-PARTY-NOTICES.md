@@ -8,6 +8,7 @@ It statically links the following open-source Rust crates (listed in `Cargo.toml
 | [`windows`](https://crates.io/crates/windows) | MIT OR Apache-2.0 | Official Microsoft Win32, COM, WMI, Direct2D, DirectWrite, DXGI, and WinHTTP bindings |
 | [`windows-reactor`](https://crates.io/crates/windows-reactor) | MIT OR Apache-2.0 | Declarative native Windows UI framework (WinUI 3 / Mica / Acrylic / Tray) |
 | [`serde`](https://crates.io/crates/serde) & [`serde_json`](https://crates.io/crates/serde_json) | MIT OR Apache-2.0 | Serialization for settings snapshots, i18n JSON tables, and update/driver catalogs |
+| [`roxmltree`](https://crates.io/crates/roxmltree) | MIT OR Apache-2.0 | Parsing OEM panel calibration XML |
 | [`chrono`](https://crates.io/crates/chrono) | MIT OR Apache-2.0 | Local timestamps for logging, schedules, and diagnostics |
 | [`embed-resource`](https://crates.io/crates/embed-resource) | MIT | Build-time embedding of `app.rc`, `app.manifest`, icon, and `VS_VERSION_INFO` |
 

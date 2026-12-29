@@ -56,6 +56,7 @@ pub fn apply_dwm_backdrop(hwnd_val: isize, dark: bool, backdrop: &str) {
 }
 
 pub struct BuiltInDisplay {
+    pub internal_path: Option<String>,
     pub gdi_name: String,
     pub adapter_luid: LUID,
     pub target_id: u32,
@@ -64,33 +65,35 @@ pub struct BuiltInDisplay {
 pub fn find_builtin_display() -> Option<BuiltInDisplay> {
     let active_paths = query_active_display_paths().ok()?;
     let mut fallback: Option<BuiltInDisplay> = None;
-    let resolve_source = |path: &DISPLAYCONFIG_PATH_INFO| -> Option<BuiltInDisplay> {
-        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                adapterId: path.sourceInfo.adapterId,
-                id: path.sourceInfo.id,
-            },
-            ..Default::default()
+    let resolve_source =
+        |path: &DISPLAYCONFIG_PATH_INFO, internal_path| -> Option<BuiltInDisplay> {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } == 0 {
+                let gdi = String::from_utf16_lossy(
+                    source
+                        .viewGdiDeviceName
+                        .split(|&c| c == 0)
+                        .next()
+                        .unwrap_or(&[]),
+                );
+                Some(BuiltInDisplay {
+                    internal_path,
+                    gdi_name: gdi,
+                    adapter_luid: path.targetInfo.adapterId,
+                    target_id: path.targetInfo.id,
+                })
+            } else {
+                None
+            }
         };
-        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } == 0 {
-            let gdi = String::from_utf16_lossy(
-                source
-                    .viewGdiDeviceName
-                    .split(|&c| c == 0)
-                    .next()
-                    .unwrap_or(&[]),
-            );
-            Some(BuiltInDisplay {
-                gdi_name: gdi,
-                adapter_luid: path.targetInfo.adapterId,
-                target_id: path.targetInfo.id,
-            })
-        } else {
-            None
-        }
-    };
     for path in &active_paths {
         let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME {
             header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
@@ -109,13 +112,14 @@ pub fn find_builtin_display() -> Option<BuiltInDisplay> {
             || target.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED
             || target.outputTechnology.0 == 6;
         if is_internal {
-            if let Some(d) = resolve_source(path) {
+            let name = target.monitorDevicePath.split(|&c| c == 0).next()?;
+            if let Some(d) = resolve_source(path, String::from_utf16(name).ok()) {
                 return Some(d);
             }
         } else if fallback.is_none() && active_paths.len() == 1 {
             // In Discrete GPU (MUX) mode, some NVIDIA drivers report the sole built-in eDP panel
             // as external DisplayPort — fall back safely when only 1 display is active.
-            fallback = resolve_source(path);
+            fallback = resolve_source(path, None);
         }
     }
     fallback
@@ -319,6 +323,10 @@ pub fn is_hdr_active() -> bool {
     let Some(panel) = find_builtin_display() else {
         return false;
     };
+    advanced_color_flags(&panel).is_some_and(|flags| flags & 0b110 == 0b010)
+}
+
+pub fn advanced_color_flags(panel: &BuiltInDisplay) -> Option<u32> {
     #[repr(C)]
     struct AdvancedColorInfo {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
@@ -337,7 +345,7 @@ pub fn is_hdr_active() -> bool {
         color_encoding: 0,
         bits_per_color_channel: 0,
     };
-    unsafe { DisplayConfigGetDeviceInfo(&mut info.header) == 0 && (info.flags & 0b110) == 0b010 }
+    (unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } == 0).then_some(info.flags)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

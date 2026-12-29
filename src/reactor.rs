@@ -804,6 +804,7 @@ fn apply_startup_defaults() {
     }
     touchpad::reapply();
     display::reapply_gamma();
+    crate::features::panel_color::changed();
     touchpad::start_event_listeners();
 }
 
@@ -969,6 +970,7 @@ fn fast_exit(maintenance: bool) {
     if !crate::features::app_profiles::prepare_for_exit(maintenance) {
         return;
     }
+    crate::features::panel_color::stop();
     crate::maintenance::logger::info("Exiting H-Super");
     crate::features::metrics::stop_recording();
     // Immediately unregister Win32 tray icon, hotkey, keyboard hook, clipboard listener & power notify
@@ -1096,6 +1098,7 @@ fn on_system_resume() {
         }
         touchpad::reapply();
         display::reapply_gamma();
+        crate::features::panel_color::changed();
         on_power_change();
         notify_refresh();
     });
@@ -1303,8 +1306,10 @@ unsafe extern "system" fn bridge_wnd_proc(
                 crate::features::keyboard_light::on_session_lock_change(true);
             } else if wparam.0 == 8 {
                 crate::features::keyboard_light::on_session_lock_change(false);
+                crate::features::panel_color::changed();
                 send_app(AppMsg::Refresh);
             } else if wparam.0 == 1 {
+                crate::features::panel_color::changed();
                 send_app(AppMsg::Refresh);
             }
             LRESULT(0)
@@ -1315,6 +1320,7 @@ unsafe extern "system" fn bridge_wnd_proc(
         }
         0x007E /* WM_DISPLAYCHANGE */ | 0x02E0 /* WM_DPICHANGED */ => {
             if msg == 0x007E {
+                crate::features::panel_color::changed();
                 win32::pause_nvml_for(std::time::Duration::from_secs(2));
             }
             osd_window::invalidate_display_cache();

@@ -29,7 +29,6 @@ struct SavedBaseline {
     performance_mode: Option<String>,
     auto_rate: bool,
     refresh_hz: Option<u32>,
-    color_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,12 +36,11 @@ pub(crate) struct RestoreFields {
     pub performance_mode: bool,
     pub turbo_mode: bool,
     pub refresh_hz: bool,
-    pub color_mode: bool,
 }
 
 impl RestoreFields {
     fn any(self) -> bool {
-        self.performance_mode || self.turbo_mode || self.refresh_hz || self.color_mode
+        self.performance_mode || self.turbo_mode || self.refresh_hz
     }
 
     #[cfg(test)]
@@ -51,7 +49,6 @@ impl RestoreFields {
             performance_mode: rule.performance_mode.is_some(),
             turbo_mode: rule.turbo_mode.is_some(),
             refresh_hz: rule.refresh_hz.is_some(),
-            color_mode: rule.color_mode.is_some(),
         }
     }
 
@@ -65,9 +62,6 @@ impl RestoreFields {
         if applied.refresh_hz.is_some() {
             self.refresh_hz = true;
         }
-        if applied.color_mode.is_some() {
-            self.color_mode = true;
-        }
     }
 
     fn clear(&mut self, cleared: RestoreFields) {
@@ -80,9 +74,6 @@ impl RestoreFields {
         if cleared.refresh_hz {
             self.refresh_hz = false;
         }
-        if cleared.color_mode {
-            self.color_mode = false;
-        }
     }
 }
 
@@ -91,7 +82,6 @@ fn fields_to_restore_from_dirty(dirty: RestoreFields, next: &AppProfileRule) -> 
         performance_mode: dirty.performance_mode && next.performance_mode.is_none(),
         turbo_mode: dirty.turbo_mode && next.turbo_mode.is_none(),
         refresh_hz: dirty.refresh_hz && next.refresh_hz.is_none(),
-        color_mode: dirty.color_mode && next.color_mode.is_none(),
     }
 }
 
@@ -160,7 +150,9 @@ pub fn list_rules() -> Vec<AppProfileRule> {
 
 pub fn save_rules(rules: &[AppProfileRule]) -> Result<(), String> {
     let json = serde_json::to_string(rules).map_err(|e| format!("Serialize rules failed: {e}"))?;
-    registry::write_hkcu_string(H_SUPER_KEY, "AppProfiles.Rules", Some(&json))
+    registry::write_hkcu_string(H_SUPER_KEY, "AppProfiles.Rules", Some(&json))?;
+    super::panel_color::changed();
+    Ok(())
 }
 
 fn upsert_rule_in(rules: &mut Vec<AppProfileRule>, mut rule: AppProfileRule) -> Result<(), String> {
@@ -235,28 +227,20 @@ fn restore_selected_fields(base: &SavedBaseline, fields: RestoreFields) -> Resto
             true
         };
     }
-    if fields.color_mode {
-        restored.color_mode = match base.color_mode.as_deref() {
-            Some(color) => display::set_color_mode(color).is_ok(),
-            None => true,
-        };
-    }
     restored
 }
 
-fn apply_rule_with<FPerf, FTurbo, FRefresh, FColor>(
+fn apply_rule_with<FPerf, FTurbo, FRefresh>(
     prev_rule: Option<&AppProfileRule>,
     rule: &AppProfileRule,
     mut apply_perf: FPerf,
     mut apply_turbo: FTurbo,
     mut apply_refresh: FRefresh,
-    mut apply_color: FColor,
 ) -> AppProfileRule
 where
     FPerf: FnMut(&str) -> bool,
     FTurbo: FnMut(&str) -> bool,
     FRefresh: FnMut(u32) -> bool,
-    FColor: FnMut(&str) -> bool,
 {
     let same_exe = prev_rule.is_some_and(|p| p.exe_name.eq_ignore_ascii_case(&rule.exe_name));
     let mut applied = AppProfileRule {
@@ -287,18 +271,10 @@ where
             applied.refresh_hz = Some(hz);
         }
     }
-    if let Some(ref color) = rule.color_mode {
-        let already =
-            same_exe && prev_rule.and_then(|p| p.color_mode.as_deref()) == Some(color.as_str());
-        if already || apply_color(color) {
-            applied.color_mode = Some(color.clone());
-        }
-    }
     applied
 }
 
-#[allow(clippy::too_many_arguments)]
-fn switch_profile_with<FRestore, FPerf, FTurbo, FRefresh, FColor>(
+fn switch_profile_with<FRestore, FPerf, FTurbo, FRefresh>(
     applied: &mut Option<AppProfileRule>,
     dirty: &mut RestoreFields,
     rule: &AppProfileRule,
@@ -306,13 +282,11 @@ fn switch_profile_with<FRestore, FPerf, FTurbo, FRefresh, FColor>(
     apply_perf: FPerf,
     apply_turbo: FTurbo,
     apply_refresh: FRefresh,
-    apply_color: FColor,
 ) where
     FRestore: FnMut(RestoreFields) -> RestoreFields,
     FPerf: FnMut(&str) -> bool,
     FTurbo: FnMut(&str) -> bool,
     FRefresh: FnMut(u32) -> bool,
-    FColor: FnMut(&str) -> bool,
 {
     let restore_diff = fields_to_restore_from_dirty(*dirty, rule);
     if restore_diff.any() {
@@ -325,7 +299,6 @@ fn switch_profile_with<FRestore, FPerf, FTurbo, FRefresh, FColor>(
         apply_perf,
         apply_turbo,
         apply_refresh,
-        apply_color,
     );
     dirty.mark_applied(&next_applied);
     *applied = Some(next_applied);
@@ -337,7 +310,11 @@ fn apply_rule(rule: &AppProfileRule) {
         return;
     }
     RESTORE_GEN.fetch_add(1, Ordering::SeqCst);
+    // Always notify on refocus, even if all synchronous settings succeeded.
+    // The panel worker resolves the live rule and owns confirmation/retries.
+    super::panel_color::foreground(Some(&rule.exe_name));
     let mut requested = rule.clone();
+    requested.color_mode = None;
     let (prev_rule, prev_dirty, baseline_snapshot) = {
         let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
         if guard
@@ -363,7 +340,6 @@ fn apply_rule(rule: &AppProfileRule) {
                 performance_mode: Some(performance_mode::current_stored_state()),
                 auto_rate: disp.auto_rate,
                 refresh_hz: disp.info.as_ref().and_then(|i| i.current_hz),
-                color_mode: Some(disp.color_mode),
             });
         }
         (prev_rule, prev_dirty, guard.baseline.clone())
@@ -394,7 +370,6 @@ fn apply_rule(rule: &AppProfileRule) {
             }
         },
         |hz| display::apply_temporary_refresh_rate(hz).is_ok(),
-        |color| display::set_color_mode(color).is_ok(),
     );
 
     if let Ok(mut g) = state_lock().lock() {
@@ -437,6 +412,9 @@ fn restore_locked() {
         std::mem::take(&mut *guard)
     };
     state.manual_refresh = false;
+    if state.applied.is_some() {
+        super::panel_color::foreground(None);
+    }
     restore_baseline_with(
         &mut state.applied,
         &mut state.dirty,
@@ -803,14 +781,12 @@ mod tests {
         assert!(!diff.performance_mode);
         assert!(diff.turbo_mode);
         assert!(diff.refresh_hz);
-        assert!(!diff.color_mode);
 
         // No previous rule (Desktop -> A) restores nothing
         let from_desktop = fields_to_restore_on_switch(None, &rule_a);
         assert!(!from_desktop.performance_mode);
         assert!(!from_desktop.turbo_mode);
         assert!(!from_desktop.refresh_hz);
-        assert!(!from_desktop.color_mode);
 
         // Switching from B to C where C sets none of B's fields restores exactly B's active fields
         let rule_c = AppProfileRule {
@@ -824,7 +800,6 @@ mod tests {
         assert!(b_to_c.performance_mode);
         assert!(!b_to_c.turbo_mode);
         assert!(!b_to_c.refresh_hz);
-        assert!(b_to_c.color_mode);
     }
 
     #[test]
@@ -853,7 +828,6 @@ mod tests {
                 hz_calls += 1;
                 true
             },
-            |_| true,
         );
         assert_eq!(applied1.performance_mode.as_deref(), Some("Hunter"));
         assert_eq!(applied1.turbo_mode, None);
@@ -876,7 +850,6 @@ mod tests {
                 hz_calls += 1;
                 true
             },
-            |_| true,
         );
         assert_eq!(applied2, rule);
         assert_eq!((perf_calls, turbo_calls, hz_calls), (1, 2, 1));
@@ -921,7 +894,6 @@ mod tests {
             |_| true,
             |_| true,
             |_| true,
-            |_| true,
         );
         assert!(restored_steps.is_empty());
         assert!(dirty.turbo_mode && dirty.performance_mode && dirty.refresh_hz);
@@ -939,7 +911,6 @@ mod tests {
             },
             |_| true,
             |_| false, // B's turbo fails!
-            |_| true,
             |_| true,
         );
         assert_eq!(restored_steps.len(), 1);
@@ -968,7 +939,6 @@ mod tests {
             |_| true,
             |_| true,
             |_| true,
-            |_| true,
         );
         assert_eq!(restored_steps.len(), 2);
         assert!(restored_steps[1].turbo_mode);
@@ -990,13 +960,11 @@ mod tests {
             performance_mode: true,
             turbo_mode: true,
             refresh_hz: true,
-            color_mode: false,
         };
         let mut baseline = Some(SavedBaseline {
             performance_mode: Some("Balanced".into()),
             auto_rate: false,
             refresh_hz: Some(120),
-            color_mode: Some("Native".into()),
         });
 
         // First exit: perf + refresh restore cleanly, turbo fails -> baseline & dirty.turbo_mode MUST remain!
@@ -1007,7 +975,6 @@ mod tests {
                 performance_mode: req.performance_mode,
                 turbo_mode: false, // failed
                 refresh_hz: req.refresh_hz,
-                color_mode: req.color_mode,
             }
         });
         assert_eq!(applied, None);
@@ -1027,7 +994,6 @@ mod tests {
                 performance_mode: false,
                 turbo_mode: true,
                 refresh_hz: false,
-                color_mode: false,
             }
         );
         assert!(r2.turbo_mode);

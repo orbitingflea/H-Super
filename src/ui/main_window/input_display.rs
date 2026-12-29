@@ -296,7 +296,7 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleNativeWhite(on) => {
-                let _ = display::set_native_white(on);
+                self.error = display::set_native_white(on).err();
                 self.refresh(ctx);
             }
             MainMsg::ToggleAdaptiveBrightness(on) => {
@@ -1169,14 +1169,14 @@ impl MainWindow {
                 c,
             )]));
         } else {
-            let color_rows = vec![
-                choice_row(
-                    &t("Native"),
-                    Some(&t("Everything the panel can show: the most vivid.")),
-                    d.color_mode == "Native",
-                    c,
-                    ctx.message(MainMsg::ColorMode("Native")),
-                ),
+            let native = choice_row(
+                &t("Native"),
+                Some(&t("Restore the previous panel colors.")),
+                d.color_mode == "Native",
+                c,
+                ctx.message(MainMsg::ColorMode("Native")),
+            );
+            let mut color_rows = vec![
                 choice_row(
                     "sRGB",
                     Some(&t("Calibrated sRGB: true colors for the web, photos and office work.")),
@@ -1193,7 +1193,7 @@ impl MainWindow {
                 ),
                 choice_row(
                     "Adobe RGB",
-                    Some(&t("Calibrated Adobe RGB, the space many photographers edit print work in. The panel covers about 96% of it.")),
+                    Some(&t("Adobe RGB for print work. Coverage depends on the panel.")),
                     d.color_mode == "AdobeRGB",
                     c,
                     ctx.message(MainMsg::ColorMode("AdobeRGB")),
@@ -1209,17 +1209,21 @@ impl MainWindow {
                 ),
             ];
             out.push(section_title(&t("Color mode")));
-            if !d.color_supported {
-                let mut rows = vec![info_row(
+            if let Some(error) = &d.color_error {
+                out.push(grouped_card(vec![info_row(
                     Some("\u{E946}"),
-                    &t("Color calibration requires Intel graphics driver (Hybrid mode)."),
+                    &t(error),
                     None,
                     None,
                     c,
-                )];
-                rows.extend(color_rows);
-                out.push(dimmed_card(rows, false, c));
+                )]));
+            }
+            if !d.color_supported {
+                // Releasing an existing override never requires factory data.
+                out.push(grouped_card(vec![native]));
+                out.push(dimmed_card(color_rows, false, c));
             } else {
+                color_rows.insert(0, native);
                 out.push(grouped_card_with_dividers(color_rows, c));
             }
         }
