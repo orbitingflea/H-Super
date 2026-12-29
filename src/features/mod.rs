@@ -16,6 +16,7 @@ pub mod hotkeys;
 pub mod keep_awake;
 pub mod keyboard_light;
 pub mod metrics;
+pub mod panel_color;
 pub mod pc_manager_compat;
 pub mod performance_mode;
 pub mod power_tuning;

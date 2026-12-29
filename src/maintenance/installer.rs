@@ -239,14 +239,12 @@ fn apply_recommended_defaults_if_needed(recommended: bool) -> Result<(), String>
         let _ = crate::features::keyboard_light::apply_mode("Auto");
     }
     let _ = crate::features::display::set_auto_rate(true);
-    let _ = crate::features::display::set_color_mode("DisplayP3");
-    let _ = crate::features::display::set_native_white(true);
     registry::write_hkcu_flag(
         registry::H_SUPER_KEY,
         "App.FirstRunDefaultsApplied",
         Some(true),
     )?;
-    install_log("Applied recommended initial settings (Home charge, Auto light/rate, DisplayP3)");
+    install_log("Applied recommended initial settings (Home charge, Auto light/rate)");
     Ok(())
 }
 
@@ -1160,6 +1158,7 @@ fn remove_after_restore<G>(
 }
 
 fn finish_uninstall(keep_settings: bool, reset_charge_limit: bool) -> Result<(), String> {
+    crate::features::panel_color::release()?;
     crate::features::keyboard_light::restore_for_uninstall()?;
     if reset_charge_limit {
         charge_limit::apply_preset("Off")?;

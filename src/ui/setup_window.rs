@@ -344,7 +344,7 @@ impl Component for SetupWindow {
                         divider(divider_brush),
                         setup_toggle_row(
                             &t("Apply recommended settings"),
-                            &t("Charge limit Home, keyboard light Auto, refresh rate Auto, P3 colors with native white. All can be changed later."),
+                            &t("Charge limit Home, keyboard light Auto, refresh rate Auto."),
                             self.recommended,
                             true,
                             secondary_brush,

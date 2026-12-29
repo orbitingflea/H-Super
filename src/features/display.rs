@@ -12,6 +12,7 @@ pub struct DisplayState {
     pub color_mode: String,
     pub native_white: bool,
     pub color_supported: bool,
+    pub color_error: Option<String>,
     pub external_monitor_connected: bool,
     pub external_only: bool,
     pub black_curtain_active: bool,
@@ -23,14 +24,7 @@ pub struct DisplayState {
     pub custom_icc_name: Option<String>,
 }
 
-pub fn is_color_supported() -> bool {
-    static HAS_INTEL_CLIB: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let has_intel = *HAS_INTEL_CLIB.get_or_init(|| unsafe {
-        windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::w!("ControlLib.dll"))
-            .is_ok()
-    });
-    has_intel && crate::features::gpu_mux::read_status().effective_mode != "Discrete"
-}
+pub use super::panel_color::{set_color_mode, set_native_white};
 
 pub fn read_state() -> DisplayState {
     let info = win32::get_built_in_display_info();
@@ -38,13 +32,7 @@ pub fn read_state() -> DisplayState {
     let skip_auto_rate_fullscreen =
         registry::read_hkcu_flag(H_SUPER_KEY, "Display.SkipAutoRateInFullscreen").unwrap_or(true);
     let saved_rate = registry::read_hkcu_dword(H_SUPER_KEY, "Display.RefreshRate");
-    let color_mode = match registry::read_hkcu_dword(H_SUPER_KEY, "Display.ColorMode") {
-        Some(1) => "sRGB",
-        Some(2) => "DisplayP3",
-        Some(3) => "AdobeRGB",
-        _ => "Native",
-    }
-    .to_string();
+    let color = super::panel_color::status();
     let native_white = registry::read_hkcu_flag(H_SUPER_KEY, "Display.NativeWhite").unwrap_or(true);
 
     DisplayState {
@@ -52,9 +40,10 @@ pub fn read_state() -> DisplayState {
         auto_rate,
         skip_auto_rate_fullscreen,
         saved_rate,
-        color_mode,
+        color_mode: color.mode.into(),
         native_white,
-        color_supported: is_color_supported(),
+        color_supported: color.supported,
+        color_error: color.error,
         external_monitor_connected: is_external_monitor_connected(),
         external_only: is_external_only_active(),
         black_curtain_active: is_black_curtain_active(),
@@ -151,36 +140,6 @@ pub fn apply_auto_rate_now(respect_fullscreen: bool) -> Result<(), String> {
         return Ok(());
     }
     win32::set_built_in_refresh_rate(wanted)
-}
-
-pub fn color_mode_to_dword(mode: &str) -> u32 {
-    match mode.to_ascii_lowercase().as_str() {
-        "srgb" => 1,
-        "displayp3" | "p3" => 2,
-        "adobergb" => 3,
-        _ => 0,
-    }
-}
-
-pub fn dword_to_color_mode(val: Option<u32>) -> &'static str {
-    match val {
-        Some(1) => "sRGB",
-        Some(2) => "DisplayP3",
-        Some(3) => "AdobeRGB",
-        _ => "Native",
-    }
-}
-
-pub fn set_color_mode(mode: &str) -> Result<(), String> {
-    registry::write_hkcu_dword(
-        H_SUPER_KEY,
-        "Display.ColorMode",
-        Some(color_mode_to_dword(mode)),
-    )
-}
-
-pub fn set_native_white(on: bool) -> Result<(), String> {
-    registry::write_hkcu_flag(H_SUPER_KEY, "Display.NativeWhite", Some(on))
 }
 
 static BLACK_CURTAIN_ACTIVE: std::sync::atomic::AtomicBool =
@@ -816,22 +775,6 @@ mod tests {
         assert_eq!(next_refresh_rate(&[60], Some(60)), Some(60));
         // Empty list returns None
         assert_eq!(next_refresh_rate(&[], Some(60)), None);
-    }
-
-    #[test]
-    fn maps_color_modes_roundtrip() {
-        for (name, code) in [
-            ("Native", 0),
-            ("sRGB", 1),
-            ("DisplayP3", 2),
-            ("AdobeRGB", 3),
-        ] {
-            assert_eq!(color_mode_to_dword(name), code);
-            assert_eq!(dword_to_color_mode(Some(code)), name);
-        }
-        assert_eq!(color_mode_to_dword("p3"), 2);
-        assert_eq!(dword_to_color_mode(None), "Native");
-        assert_eq!(dword_to_color_mode(Some(99)), "Native");
     }
 
     #[test]

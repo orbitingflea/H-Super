@@ -212,6 +212,7 @@ impl MainWindow {
             "—".to_string()
         };
         let color_val = match s.display.color_mode.as_str() {
+            "" => "—".to_string(),
             "sRGB" => "sRGB".to_string(),
             "DisplayP3" => "P3".to_string(),
             "AdobeRGB" => "Adobe RGB".to_string(),

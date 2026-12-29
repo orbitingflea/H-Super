@@ -29,7 +29,6 @@ struct SavedBaseline {
     performance_mode: Option<String>,
     auto_rate: bool,
     refresh_hz: Option<u32>,
-    color_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -236,10 +235,7 @@ fn restore_selected_fields(base: &SavedBaseline, fields: RestoreFields) -> Resto
         };
     }
     if fields.color_mode {
-        restored.color_mode = match base.color_mode.as_deref() {
-            Some(color) => display::set_color_mode(color).is_ok(),
-            None => true,
-        };
+        restored.color_mode = super::panel_color::profile(None).is_ok();
     }
     restored
 }
@@ -363,7 +359,6 @@ fn apply_rule(rule: &AppProfileRule) {
                 performance_mode: Some(performance_mode::current_stored_state()),
                 auto_rate: disp.auto_rate,
                 refresh_hz: disp.info.as_ref().and_then(|i| i.current_hz),
-                color_mode: Some(disp.color_mode),
             });
         }
         (prev_rule, prev_dirty, guard.baseline.clone())
@@ -394,7 +389,7 @@ fn apply_rule(rule: &AppProfileRule) {
             }
         },
         |hz| display::apply_temporary_refresh_rate(hz).is_ok(),
-        |color| display::set_color_mode(color).is_ok(),
+        |color| super::panel_color::profile(Some(color)).is_ok(),
     );
 
     if let Ok(mut g) = state_lock().lock() {
@@ -996,7 +991,6 @@ mod tests {
             performance_mode: Some("Balanced".into()),
             auto_rate: false,
             refresh_hz: Some(120),
-            color_mode: Some("Native".into()),
         });
 
         // First exit: perf + refresh restore cleanly, turbo fails -> baseline & dirty.turbo_mode MUST remain!

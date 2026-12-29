@@ -56,6 +56,7 @@ fn setting_type(name: &str) -> Option<SettingType> {
         | "App.MetricsIntervalSecs"
         | "Clipboard.MaxItems"
         | "Display.ColorMode"
+        | "Display.PanelGamut"
         | "Display.RefreshRate"
         | "GpuOc.CoreMhz"
         | "GpuOc.CpuWattW"
@@ -275,11 +276,13 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
     // Validate the entire input before writing. A running one-shot charge owns
     // Charge.Once until the charge handler restores the (possibly new) choice.
     let values = read_text(&content)?;
-    apply_values_with(
+    let result = apply_values_with(
         values,
         |name, v| registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
         |name, s| registry::write_hkcu_string(registry::H_SUPER_KEY, name, Some(s)),
-    )
+    );
+    crate::features::panel_color::changed();
+    result
 }
 
 #[cfg(test)]

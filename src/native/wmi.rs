@@ -88,6 +88,27 @@ fn connect(scope: &str) -> Result<IWbemServices, String> {
     Ok(services)
 }
 
+// Used only to match the local OEM calibration file. Never log or persist it.
+pub fn bios_serial() -> Option<String> {
+    let _com = ComGuard::init_mta().ok()?;
+    let services = connect(r"root\cimv2").ok()?;
+    let rows = unsafe {
+        services.ExecQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from("SELECT SerialNumber FROM Win32_BIOS"),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )
+    }
+    .ok()?;
+    let mut objects = [None];
+    let mut count = 0;
+    unsafe { rows.Next(1500, &mut objects, &mut count) }
+        .ok()
+        .ok()?;
+    read_string_prop(objects[0].as_ref()?, "SerialNumber")
+}
+
 struct OemWmiSession {
     services: IWbemServices,
     obj_bstr: BSTR,
