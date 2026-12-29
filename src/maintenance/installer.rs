@@ -1158,7 +1158,7 @@ fn remove_after_restore<G>(
 }
 
 fn finish_uninstall(keep_settings: bool, reset_charge_limit: bool) -> Result<(), String> {
-    crate::features::panel_color::release()?;
+    crate::features::panel_color::release();
     crate::features::keyboard_light::restore_for_uninstall()?;
     if reset_charge_limit {
         charge_limit::apply_preset("Off")?;

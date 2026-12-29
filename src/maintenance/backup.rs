@@ -118,6 +118,7 @@ fn validate_choice(name: &str, value: &BackupValue) -> bool {
                 return false;
             };
             match name {
+                "Display.PanelGamut" => n <= 3,
                 "Light.ScheduleStartHour" | "Light.ScheduleEndHour" => n < 24,
                 "Power.AutoSaverDimDelta" | "Power.BatterySaverThreshold" => n <= 100,
                 "Light.IdleSeconds" => u16::try_from(n).is_ok(),
@@ -281,6 +282,9 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
         |name, v| registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
         |name, s| registry::write_hkcu_string(registry::H_SUPER_KEY, name, Some(s)),
     );
+    if !crate::features::app_profiles::is_enabled() {
+        crate::features::app_profiles::restore_baseline_if_active();
+    }
     crate::features::panel_color::changed();
     result
 }
@@ -291,6 +295,8 @@ mod tests {
 
     #[test]
     fn filters_transient_and_hardware_keys() {
+        assert!(validate_choice("Display.PanelGamut", &BackupValue::Int(3)));
+        assert!(!validate_choice("Display.PanelGamut", &BackupValue::Int(4)));
         assert!(is_choice("App.Theme"));
         assert!(is_choice("App.Language"));
         assert!(is_choice("App.MetricsIntervalSecs"));

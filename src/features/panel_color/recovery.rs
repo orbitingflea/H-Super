@@ -3,7 +3,8 @@ use super::{igcl::Pipe, Table};
 use crate::native::registry;
 use serde::{Deserialize, Serialize};
 
-const KEY: &str = r"Software\HSuperRollback";
+// HSuperRollback is deleted as a unit when OEM services are re-enabled.
+const KEY: &str = r"Software\HSuperPanelRecovery";
 const RECEIPT: &str = "PanelLut";
 type Packed = Vec<[u16; 3]>;
 
@@ -64,22 +65,51 @@ impl Receipt {
                 .as_ref()
                 .is_some_and(|p| matches_write(p, live))
     }
+
+    fn matches_panel(&self, path: &str, live: &Packed) -> bool {
+        self.path == path && self.original.len() == live.len()
+    }
 }
 
-pub(super) fn apply(pipe: &Pipe, mut target: Option<Table>) -> Result<(), String> {
-    let saved = Receipt::load()?;
-    if saved.is_none() && target.is_none() {
+pub(super) enum Request {
+    Set(Table),
+    Native,
+    // A failed switch may release our previous override, but never an ownership conflict.
+    Fallback,
+}
+
+impl Request {
+    fn stale(&self) -> Result<bool, String> {
+        match self {
+            Self::Set(_) => {
+                Err("Panel colors changed externally. Select Native to release control.".into())
+            }
+            Self::Native => Ok(true),
+            Self::Fallback => Ok(false),
+        }
+    }
+}
+
+pub(super) fn apply(pipe: &Pipe, request: Request) -> Result<(), String> {
+    transition(pipe, Receipt::load()?, request)
+}
+
+fn transition(pipe: &Pipe, saved: Option<Receipt>, request: Request) -> Result<(), String> {
+    if saved.is_none() && !matches!(request, Request::Set(_)) {
         return Ok(());
     }
     let live = pack(&pipe.current()?);
     let mut receipt = match saved {
-        Some(r) if r.path != pipe.path() || r.original.len() != live.len() => {
-            return Err("Calibration belongs to another panel".into())
+        Some(r) if r.matches_panel(pipe.path(), &live) && (r.owns(&live) || r.original == live) => {
+            r
         }
-        Some(r) if r.owns(&live) || r.original == live => r,
-        Some(_) if target.is_none() => return Receipt::clear(),
+        // Native also relinquishes a stale receipt after a driver or panel swap.
         Some(_) => {
-            return Err("Panel colors changed externally. Select Native to release control.".into())
+            return if request.stale()? {
+                Receipt::clear()
+            } else {
+                Ok(())
+            }
         }
         None => Receipt {
             path: pipe.path().into(),
@@ -88,14 +118,17 @@ pub(super) fn apply(pipe: &Pipe, mut target: Option<Table>) -> Result<(), String
             pending: None,
         },
     };
-    let restoring = target.is_none();
-    let values = target.get_or_insert_with(|| decode(&receipt.original));
-    let desired = pack(values);
+    let restoring = !matches!(request, Request::Set(_));
+    let mut values = match request {
+        Request::Set(table) => table,
+        _ => decode(&receipt.original),
+    };
+    let desired = pack(&values);
     if (restoring && live != desired) || !matches_write(&desired, &live) {
         receipt.applied = live;
         receipt.pending = Some(desired.clone());
         receipt.save()?;
-        pipe.write(values)?;
+        pipe.write(&mut values)?;
         receipt.applied = pack(&pipe.current()?);
         if !matches_write(&receipt.applied, &desired) {
             return Err("Panel did not confirm color change".into());
@@ -111,11 +144,18 @@ pub(super) fn apply(pipe: &Pipe, mut target: Option<Table>) -> Result<(), String
     Ok(())
 }
 
-pub fn release() -> Result<(), String> {
-    if Receipt::load()?.is_some() {
-        apply(&Pipe::open()?, None)?
+pub(super) fn restore(request: Request) -> Result<(), String> {
+    if let Some(receipt) = Receipt::load()? {
+        transition(&Pipe::open()?, Some(receipt), request)?;
     }
     Ok(())
+}
+
+#[test]
+fn stale_receipt_does_not_trap_native_or_take_over_another_panel() {
+    assert_eq!(Request::Native.stale(), Ok(true));
+    assert_eq!(Request::Fallback.stale(), Ok(false));
+    assert!(Request::Set(vec![]).stale().is_err());
 }
 
 #[test]
@@ -127,6 +167,9 @@ fn recovery_respects_external_edits_and_interrupted_writes() {
         pending: Some(vec![[1024; 3]]),
     };
     assert!(r.owns(&vec![[100; 3]]));
+    assert!(r.matches_panel("panel", &r.applied));
+    assert!(!r.matches_panel("new", &r.applied));
+    assert!(!r.matches_panel("panel", &vec![[100; 3]; 2]));
     assert!(r.owns(&vec![[1025; 3]]));
     assert!(!r.owns(&vec![[2048; 3]]));
     r.pending = None;

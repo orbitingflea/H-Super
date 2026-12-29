@@ -4,7 +4,7 @@ mod igcl;
 mod recovery;
 
 use crate::native::registry::{self, H_SUPER_KEY};
-pub use recovery::release;
+use recovery::Request;
 use std::sync::{
     mpsc::{self, Receiver, Sender},
     Mutex, OnceLock,
@@ -92,15 +92,15 @@ impl Intent {
         let mode = self.target(
             registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.PanelGamut")?.unwrap_or(0),
         )?;
-        let table = if mode == Mode::Native {
-            None
+        let request = if mode == Mode::Native {
+            Request::Native
         } else {
             let white = registry::try_read_hkcu_dword(H_SUPER_KEY, "Display.NativeWhite")?
                 .unwrap_or(1)
                 != 0;
-            Some(calibration::build(pipe.path(), mode, white, pipe.edge)?)
+            Request::Set(calibration::build(pipe.path(), mode, white, pipe.edge)?)
         };
-        recovery::apply(&pipe, table)?;
+        recovery::apply(&pipe, request)?;
         status.mode = mode.name();
         Ok(())
     }
@@ -136,9 +136,7 @@ fn run(rx: Receiver<Event>) {
         if let Some(event) = event {
             let settle = matches!(event, Event::Changed);
             if let Some(done) = intent.accept(event) {
-                if let Err(e) = release() {
-                    crate::maintenance::logger::warn(&format!("Color restore deferred: {e}"))
-                }
+                release();
                 let _ = done.send(());
                 return;
             }
@@ -152,9 +150,15 @@ fn run(rx: Receiver<Event>) {
         }
         let mut status = Status::default();
         status.error = intent.reconcile(&mut status).err();
-        delay = if status.error.is_some() && retry < 2 {
+        delay = if status.error.is_none() {
+            None
+        } else if retry < 2 {
             retry += 1;
             Some(Duration::from_secs(retry * 2))
+        } else if let Err(error) = recovery::restore(Request::Fallback) {
+            // Pending hardware restoration outlives the foreground profile.
+            status.error = Some(error);
+            Some(Duration::from_secs(30))
         } else {
             None
         };
@@ -189,16 +193,25 @@ pub fn set_native_white(on: bool) -> Result<(), String> {
     send(Event::Changed)
 }
 
-pub fn profile(mode: Option<&str>) -> Result<(), String> {
+pub fn profile(mode: Option<&str>) {
     // An invalid rule must not leave the previous foreground app in control.
-    send(Event::Profile(mode.and_then(|s| Mode::parse(s).ok())))
+    let _ = send(Event::Profile(mode.and_then(|s| Mode::parse(s).ok())));
+}
+
+// An absent driver, inactive panel or HDR must not trap the uninstaller.
+// The recovery key survives removal and can be retried on the next launch.
+pub fn release() {
+    if let Err(e) = recovery::restore(Request::Native) {
+        crate::maintenance::logger::warn(&format!("Color restore deferred: {e}"));
+    }
 }
 
 pub fn stop() {
     if let Some(service) = SERVICE.get() {
         let (tx, rx) = mpsc::channel();
         if service.send(Event::Exit(tx)).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(3));
+            // TerminateProcess follows immediately; never interrupt a driver write.
+            let _ = rx.recv();
         }
     }
 }
