@@ -372,6 +372,7 @@
   "Virtual input device": "Виртуальное устройство ввода",
   "Windows Studio Effects": "Эффекты Windows Studio",
   "Other drivers": "Другие драйверы",
+  "Hotkeys": "Горячие клавиши",
   "Driver {0} · HONOR package date {1}": "Драйвер {0} · Дата пакета HONOR: {1}",
   "Matching versions: {0} · Newer on this PC: {1}": "Совпадают с каталогом — {0} · Новее на этом ПК — {1}",
   "Already installed": "Уже установлены",

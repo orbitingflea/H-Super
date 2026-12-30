@@ -35,11 +35,15 @@ impl Component {
             "nvgraphics" | "nvidiagraphics" | "nvidiageforce" | "nvidiageforcertx"
             | "nvidiageforcevga" => Self::NvidiaGraphics,
             "intelwlan" | "intelwifi" | "intelwirelesslan" => Self::IntelWlan,
-            "bluetooth" | "intelbluetooth" | "intelwirelessbluetooth" => Self::Bluetooth,
-            "isst" | "intelsst" | "intelsmartsoundtechnology" => Self::IntelSst,
+            "bt" | "intelbt" | "bluetooth" | "intelbluetooth" | "intelwirelessbluetooth" => {
+                Self::Bluetooth
+            }
+            "isst" | "intelisst" | "intelsst" | "intelsmartsoundtechnology" => Self::IntelSst,
             "ish" | "intelish" | "intelintegratedsensorhub" => Self::IntelIsh,
             "fingerprint" => Self::Fingerprint,
-            "ipmt" | "intelpmt" | "intelplatformmonitoringtechnology" => Self::IntelPmt,
+            "ipmt" | "intelipmt" | "intelpmt" | "intelplatformmonitoringtechnology" => {
+                Self::IntelPmt
+            }
             "npu" | "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::Npu,
             "serialio" | "intelserialio" => Self::IntelSerialIo,
             "csme" | "intelme" | "intelmei" | "intelmanagementengineinterface" => Self::IntelMe,
@@ -144,7 +148,11 @@ impl Component {
                     && (desc.contains("management engine interface")
                         || desc.contains("管理引擎接口"))
             }
-            Self::HonorCamera => class == EXTENSION_CLASS && desc == "honorcamera",
+            Self::HonorCamera => {
+                (class == EXTENSION_CLASS && desc == "honorcamera")
+                    || (class == "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}"
+                        && desc == "realtek pc camera driver")
+            }
             Self::VirtualHid => {
                 class == "{ce10200c-3d93-4995-8b32-ba53ec716f73}" && desc.contains("virtual hid")
             }
@@ -176,6 +184,7 @@ impl Component {
 }
 
 pub fn category_name(name: &str) -> String {
+    let name = name.trim();
     match name {
         "Отпечаток пальца" => t("Fingerprint reader"),
         "Прочие" | "Прочее" => t("Other drivers"),
@@ -183,7 +192,10 @@ pub fn category_name(name: &str) -> String {
             t("Graphics driver")
         }
         "Беспроводная сеть" => t("Wi-Fi"),
-        "Звуковая карта" | "Аудио" | "Audio" => t("Audio"),
+        "Звуковая плата" | "Звуковая карта" | "Аудио" | "Audio" => {
+            t("Audio")
+        }
+        "Горячая кнопка" => t("Hotkeys"),
         "Камера" => t("Camera"),
         "Чипсет" | "Chipset" => t("Chipset"),
         "Monitor" | "Монитор" => t("Monitor"),

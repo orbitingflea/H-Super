@@ -372,6 +372,7 @@
   "Virtual input device": "虚拟输入设备",
   "Windows Studio Effects": "Windows 工作室效果",
   "Other drivers": "其他驱动",
+  "Hotkeys": "快捷键",
   "Driver {0} · HONOR package date {1}": "本机驱动 {0} · 荣耀驱动包日期 {1}",
   "Matching versions: {0} · Newer on this PC: {1}": "与目录版本相同 {0} · 本机版本更新 {1}",
   "Already installed": "已安装",

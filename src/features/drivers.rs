@@ -1024,21 +1024,21 @@ fn installed_driver_version(
     let mut matched: Option<&[u32]> = None;
     for entry in entries {
         let local = entry.version.as_slice();
+        // HONOR uses the same title for the camera driver and its separate extension.
+        if matches!(component, None | Some(Component::HonorCamera))
+            && local != offered
+            && !(local.len() == 4 && offered.len() == 4 && local[..3] == offered[..3])
+        {
+            continue;
+        }
         if let Some(component) = component {
             if !component.matches(&joined, entry)
                 || !matches_device_model(&joined, &entry.desc_lower)
             {
                 continue;
             }
-        } else {
-            if local != offered
-                && !(local.len() == 4 && offered.len() == 4 && local[..3] == offered[..3])
-            {
-                continue;
-            }
-            if !driver_matches_package(category, title, entry) {
-                continue;
-            }
+        } else if !driver_matches_package(category, title, entry) {
+            continue;
         }
         // A bundle can have several devices (e.g. GPIO and I2C). Conflicting
         // versions cannot establish a single installed package version.
@@ -2757,6 +2757,47 @@ mod backup_tests {
             .packages
             .iter()
             .all(|package| package.action == PackageAction::Verify(None)));
+    }
+
+    #[test]
+    fn localizes_catalog_aliases_and_partial_load_categories() {
+        for (raw, key) in [
+            ("Горячая кнопка", "Hotkeys"),
+            ("Звуковая плата", "Audio"),
+            ("Отпечаток пальца", "Fingerprint reader"),
+        ] {
+            assert_eq!(category_name(&format!("{raw}\u{a0}")), crate::i18n::t(key));
+        }
+        for (alias, full) in [
+            ("BT", "Bluetooth"),
+            ("IntelBT", "Bluetooth"),
+            ("IntelISST", "ISST"),
+            ("InteliPMT", "iPMT"),
+        ] {
+            assert_eq!(package_name(alias, "1.0"), package_name(full, "1.0"));
+        }
+    }
+
+    #[test]
+    fn camera_driver_and_extension_use_distinct_version_branches() {
+        let class = "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}";
+        let camera = device(class, "Realtek PC Camera Driver", "10.0.22000.20371");
+        let extension = device(EXTENSION_CLASS, "HonorCamera", "1.0.0.36");
+        let version = |remote: &str, devices: &[InstalledDriverEntry]| {
+            installed_driver_version("Other", "HonorCamera", remote, devices)
+        };
+        let active = [camera, extension];
+        for remote in ["10.0.22000.20371", "1.0.0.36"] {
+            assert_eq!(version(remote, &active).as_deref(), Some(remote));
+        }
+        assert_eq!(version("10.0.22000.20371", &active[1..]), None);
+        assert_eq!(
+            version(
+                "10.0.22000.20371",
+                &[device(class, "USB Camera", "10.0.22000.20371")]
+            ),
+            None
+        );
     }
 
     #[test]
