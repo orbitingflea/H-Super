@@ -616,7 +616,6 @@ fn camera_extension(bytes: &[u8]) -> Option<InstalledDriverEntry> {
     let version = version?;
     (extension && honor_camera && version.len() == 4).then(|| InstalledDriverEntry {
         version,
-
         class_guid: EXTENSION_CLASS.into(),
         desc_lower: "honorcamera".into(),
     })
@@ -791,7 +790,7 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
     }
 
     if is_biometric_package(category, title) {
-        return Component::Fingerprint.matches(entry);
+        return Component::Fingerprint.matches(&joined, entry);
     }
 
     if joined.contains("bluetooth")
@@ -801,27 +800,7 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
             .split(|c: char| !c.is_alphanumeric())
             .any(|w| w == "bt")
     {
-        let is_bt_dev =
-            guid == "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}" || desc.contains("bluetooth");
-        if !is_bt_dev {
-            return false;
-        }
-        if joined.contains("intel") {
-            return desc.contains("intel");
-        }
-        if joined.contains("realtek") {
-            return desc.contains("realtek");
-        }
-        if joined.contains("mediatek") {
-            return desc.contains("mediatek") || desc.contains("mt79");
-        }
-        if joined.contains("qualcomm") {
-            return desc.contains("qualcomm") || desc.contains("qcnfa");
-        }
-        if joined.contains("broadcom") {
-            return desc.contains("broadcom");
-        }
-        return true;
+        return Component::Bluetooth.matches(&joined, entry);
     }
 
     if joined.contains("wlan")
@@ -1047,7 +1026,9 @@ fn installed_driver_version(
     for entry in entries {
         let local = entry.version.as_slice();
         if let Some(component) = component {
-            if !component.matches(entry) || !matches_device_model(&joined, &entry.desc_lower) {
+            if !component.matches(&joined, entry)
+                || !matches_device_model(&joined, &entry.desc_lower)
+            {
                 continue;
             }
         } else {
@@ -2596,6 +2577,26 @@ mod backup_tests {
         assert_eq!(
             package_name("MEP 1.0.41.0_ Firmware", "1.0.41.0"),
             crate::i18n::t("Windows Studio Effects")
+        );
+    }
+
+    #[test]
+    fn generic_bluetooth_requires_a_unique_radio_version() {
+        let class = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
+        let mut devices = vec![
+            device(class, "Microsoft Bluetooth Enumerator", "10.0.1.0"),
+            device(class, "Realtek Bluetooth Adapter", "1.2.3.4"),
+        ];
+        let check = |title: &str, devices: &[InstalledDriverEntry]| {
+            installed_driver_version("Bluetooth", title, "1.2.3.4", devices)
+        };
+        assert_eq!(check("Bluetooth", &devices).as_deref(), Some("1.2.3.4"));
+        assert_eq!(check("Intel Bluetooth", &devices), None);
+        devices.push(device(class, "Intel Wireless Bluetooth", "24.90.0.3"));
+        assert_eq!(check("Bluetooth", &devices), None);
+        assert_eq!(
+            check("Intel Bluetooth", &devices).as_deref(),
+            Some("24.90.0.3")
         );
     }
 

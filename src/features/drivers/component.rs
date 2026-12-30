@@ -8,7 +8,7 @@ use crate::i18n::t;
 pub(super) enum Component {
     NvidiaGraphics,
     IntelWlan,
-    IntelBluetooth,
+    Bluetooth,
     IntelSst,
     IntelIsh,
     Fingerprint,
@@ -35,7 +35,7 @@ impl Component {
             "nvgraphics" | "nvidiagraphics" | "nvidiageforce" | "nvidiageforcertx"
             | "nvidiageforcevga" => Self::NvidiaGraphics,
             "intelwlan" | "intelwifi" | "intelwirelesslan" => Self::IntelWlan,
-            "bluetooth" | "intelbluetooth" | "intelwirelessbluetooth" => Self::IntelBluetooth,
+            "bluetooth" | "intelbluetooth" | "intelwirelessbluetooth" => Self::Bluetooth,
             "isst" | "intelsst" | "intelsmartsoundtechnology" => Self::IntelSst,
             "ish" | "intelish" | "intelintegratedsensorhub" => Self::IntelIsh,
             "fingerprint" => Self::Fingerprint,
@@ -50,7 +50,7 @@ impl Component {
         })
     }
 
-    pub(super) fn matches(self, entry: &InstalledDriverEntry) -> bool {
+    pub(super) fn matches(self, package: &str, entry: &InstalledDriverEntry) -> bool {
         let class = entry.class_guid.as_str();
         let desc = &entry.desc_lower;
         let intel = desc.contains("intel") || desc.contains("英特尔");
@@ -69,10 +69,30 @@ impl Component {
                     && !desc.contains("bluetooth")
                     && !desc.contains("ethernet")
             }
-            Self::IntelBluetooth => {
-                class == "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}"
-                    && intel
-                    && (desc.contains("bluetooth") || desc.contains("蓝牙"))
+            Self::Bluetooth => {
+                if class != "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}"
+                    || !(desc.contains("bluetooth") || desc.contains("蓝牙"))
+                {
+                    return false;
+                }
+                let vendors = [
+                    ("intel", intel),
+                    ("realtek", desc.contains("realtek")),
+                    (
+                        "mediatek",
+                        desc.contains("mediatek") || desc.contains("mt79"),
+                    ),
+                    (
+                        "qualcomm",
+                        desc.contains("qualcomm") || desc.contains("qcnfa"),
+                    ),
+                    ("broadcom", desc.contains("broadcom")),
+                ];
+                // Ignore Windows enumerators and peripherals in the same class as the radio.
+                vendors.iter().any(|(_, present)| *present)
+                    && vendors
+                        .iter()
+                        .all(|(vendor, present)| !package.contains(vendor) || *present)
             }
             Self::IntelSst => {
                 class == "{4d36e96c-e325-11ce-bfc1-08002be10318}"
@@ -89,7 +109,12 @@ impl Component {
             }
             Self::Fingerprint => {
                 class == "{53d29ef7-377c-4d14-864b-eb3a85769359}"
-                    && (desc.contains("finger") || desc.contains("指纹") || desc.contains("egis"))
+                    && ["finger", "指纹", "biometric", "egis", "goodix"]
+                        .iter()
+                        .any(|word| desc.contains(word))
+                    && ["egis", "goodix"]
+                        .iter()
+                        .all(|vendor| !package.contains(vendor) || desc.contains(vendor))
             }
             Self::IntelPmt => {
                 system
@@ -133,7 +158,7 @@ impl Component {
         match self {
             Self::NvidiaGraphics => t("NVIDIA graphics"),
             Self::IntelWlan => t("Intel Wi-Fi"),
-            Self::IntelBluetooth => t("Bluetooth"),
+            Self::Bluetooth => t("Bluetooth"),
             Self::IntelPmt => t("Intel platform monitoring (PMT)"),
             Self::IntelVpu => t("Neural processor (NPU)"),
             Self::IntelSerialIo => t("Serial I/O controller"),
