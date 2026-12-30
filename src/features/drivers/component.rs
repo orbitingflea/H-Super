@@ -16,13 +16,14 @@ pub(super) enum Component {
     Npu,
     IntelSerialIo,
     IntelMe,
-    HonorCamera,
+    HonorCameraExtension,
+    RealtekCamera,
     VirtualHid,
     MicrosoftEffects,
 }
 
 impl Component {
-    pub(super) fn from_title(title: &str) -> Option<Self> {
+    pub(super) fn from_package(title: &str, version: &str) -> Option<Self> {
         let stem: String = title
             .split(|c: char| c.is_ascii_digit() || c == '_')
             .next()?
@@ -47,7 +48,12 @@ impl Component {
             "npu" | "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::Npu,
             "serialio" | "intelserialio" => Self::IntelSerialIo,
             "csme" | "intelme" | "intelmei" | "intelmanagementengineinterface" => Self::IntelMe,
-            "honorcamera" => Self::HonorCamera,
+            // HONOR publishes both the Windows 10.x camera driver and its
+            // independently versioned extension under the same package name.
+            "honorcamera" if super::parse_version_tuple(version).first() == Some(&10) => {
+                Self::RealtekCamera
+            }
+            "honorcamera" => Self::HonorCameraExtension,
             "vhid" | "honorvhid" => Self::VirtualHid,
             "mep" | "msftmep" | "microsofteffectpack" => Self::MicrosoftEffects,
             _ => return None,
@@ -148,10 +154,10 @@ impl Component {
                     && (desc.contains("management engine interface")
                         || desc.contains("管理引擎接口"))
             }
-            Self::HonorCamera => {
-                (class == EXTENSION_CLASS && desc == "honorcamera")
-                    || (class == "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}"
-                        && desc == "realtek pc camera driver")
+            Self::HonorCameraExtension => class == EXTENSION_CLASS && desc == "honorcamera",
+            Self::RealtekCamera => {
+                class == "{ca3e7ab9-b4c3-4ae6-8251-579ef933890f}"
+                    && desc == "realtek pc camera driver"
             }
             Self::VirtualHid => {
                 class == "{ce10200c-3d93-4995-8b32-ba53ec716f73}" && desc.contains("virtual hid")
@@ -176,7 +182,7 @@ impl Component {
             Self::IntelSst => t("Intel Smart Sound (SST)"),
             Self::IntelIsh => t("Intel sensor hub (ISH)"),
             Self::Fingerprint => t("Fingerprint reader"),
-            Self::HonorCamera => t("HONOR camera"),
+            Self::HonorCameraExtension | Self::RealtekCamera => t("HONOR camera"),
             Self::VirtualHid => t("Virtual input device"),
             Self::MicrosoftEffects => t("Windows Studio Effects"),
         }
@@ -226,7 +232,7 @@ pub fn package_name(title: &str, version: &str) -> String {
         return title.to_owned();
     }
     let (base, qualifier) = name.split_once('_').unwrap_or((name, ""));
-    let mut label = Component::from_title(base)
+    let mut label = Component::from_package(base, version)
         .filter(|_| !base.contains(|c: char| c.is_ascii_digit()))
         .map(Component::label)
         .unwrap_or_else(|| category_name(base));
