@@ -205,23 +205,30 @@ fn valid_snapshot(saved: &str) -> bool {
     })
 }
 
-pub(super) fn save() -> Result<Vec<&'static str>, Error> {
-    let current = services();
-    let existing = snapshot()?.filter(|saved| !restored(saved, &current));
+fn recovery_entries(current: &[Service]) -> Result<String, Error> {
     if current.is_empty() {
         return Err(Error::Unavailable);
     }
-    let entries = current
+    let entries: Result<Vec<_>, Error> = current
         .iter()
         .map(|s| {
-            let mut record = format!("{}={}:{}", s.name, s.start, u8::from(s.delayed));
-            if let Some(active) = s.running {
-                record.push_str(if active { ":1" } else { ":0" });
-            }
-            record
+            let active = s.running.ok_or(Error::Unavailable)?;
+            Ok(format!(
+                "{}={}:{}:{}",
+                s.name,
+                s.start,
+                u8::from(s.delayed),
+                u8::from(active)
+            ))
         })
-        .collect::<Vec<_>>()
-        .join(";");
+        .collect();
+    Ok(entries?.join(";"))
+}
+
+pub(super) fn save() -> Result<Vec<&'static str>, Error> {
+    let current = services();
+    let entries = recovery_entries(&current)?;
+    let existing = snapshot()?.filter(|saved| !restored(saved, &current));
     let saved = merge_saved_service_entries(existing.as_deref(), &entries);
     if !valid_snapshot(&saved) {
         return Err(Error::Unavailable);
@@ -350,6 +357,23 @@ mod tests {
         assert_eq!(state.enabled(), Some(true));
         assert_eq!(state.activity_label(), "Services stopped");
         assert!(verify(&NAMES, &state.services[..1]).is_err());
+    }
+
+    #[test]
+    fn new_recovery_records_require_confirmed_activity() {
+        assert_eq!(recovery_entries(&[]), Err(Error::Unavailable));
+        let mut states = [service(0, 2, None), service(1, 3, Some(false))];
+        for delayed in [false, true] {
+            states[0].delayed = delayed;
+            states[0].running = None;
+            assert_eq!(recovery_entries(&states), Err(Error::Unavailable));
+            for active in [false, true] {
+                states[0].running = Some(active);
+                let saved = recovery_entries(&states).unwrap();
+                assert!(valid_snapshot(&saved));
+                assert!(restored(&saved, &states));
+            }
+        }
     }
 
     #[test]

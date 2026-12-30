@@ -1097,7 +1097,13 @@ fn sync_auto_saver_locked(plugged_in: bool) -> Result<(), String> {
 
 pub fn restore_for_uninstall() -> Result<(), String> {
     let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    reconcile_effective_turbo_locked().and(sync_auto_saver_locked(true))
+    match (
+        reconcile_effective_turbo_locked(),
+        sync_auto_saver_locked(true),
+    ) {
+        (Err(turbo), Err(brightness)) => Err(format!("Turbo: {turbo}; brightness: {brightness}")),
+        (turbo, brightness) => turbo.and(brightness),
+    }
 }
 
 pub fn reconcile_on_startup(plugged_in: bool) {
