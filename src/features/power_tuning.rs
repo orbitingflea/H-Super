@@ -1,5 +1,6 @@
 use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
+pub mod presets;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
@@ -40,9 +41,11 @@ const ADAPTBRIGHT: GUID = GUID::from_u128(0xfbd9aa66_9553_4097_ba44_ed6e9d65eab8
 
 pub const GAMING_FREQ_CAP_MHZ: u32 = 3600;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerTuningState {
+    pub ac_presets: Option<presets::Available>,
+    pub guarded_preset: Option<presets::Preset>,
     /// "full" | "gaming" | "efficient" | "off"
     pub turbo_mode: String,
     /// "battery" | "balanced" | "performance"
@@ -481,6 +484,11 @@ static TURBO_LOCK: Mutex<()> = Mutex::new(());
 static APP_PROFILE_TURBO_OVERRIDE: Mutex<Option<(u32, u32)>> = Mutex::new(None);
 static LAST_ACTIVE_SCHEME: Mutex<Option<String>> = Mutex::new(None);
 static TURBO_RECONCILE_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn prepare_for_exit() -> impl Drop {
+    presets::guard::stop();
+    TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn active_scheme_guid() -> Option<String> {
     active_scheme().as_ref().map(guid_to_hex)
@@ -982,6 +990,9 @@ pub fn set_turbo_mode(mode: &str) -> Result<(), String> {
     check_scheme(&scheme, active_scheme_guid().as_deref())?;
     let pair = (boost, freq);
     apply_turbo_raw_for_scheme(&scheme, (!dc).then_some(pair), dc.then_some(pair))?;
+    if !dc && scheme == guid_to_hex(&presets::BALANCED) {
+        presets::guard::manual_ac_change()?;
+    }
     let canonical = decode_turbo_mode(boost, freq);
     let _ = registry::write_hkcu_string(H_SUPER_KEY, "Power.TurboMode", Some(canonical));
     Ok(())
@@ -1059,14 +1070,20 @@ pub fn read_igpu_mode() -> String {
 
 pub fn set_igpu_mode(mode: &str) -> Result<(), String> {
     let (intel_v, amd_v) = encode_igpu_mode(mode)?;
-    let r_intel = write_power_value(
+    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let scheme = active_scheme().ok_or("Could not read active power scheme")?;
+    let r_intel = write_power_value_for_scheme(
+        &scheme,
+        true,
         &SUB_INTEL_GRAPHICS,
         &INTEL_GRAPHICS_PLAN,
         true,
         true,
         intel_v,
     );
-    let r_amd = write_power_value(
+    let r_amd = write_power_value_for_scheme(
+        &scheme,
+        true,
         &SUB_SWITCHABLE_GRAPHICS,
         &SWITCHABLE_GRAPHICS_SETTING,
         true,
@@ -1075,6 +1092,9 @@ pub fn set_igpu_mode(mode: &str) -> Result<(), String> {
     );
     if r_intel.is_err() && r_amd.is_err() {
         return r_intel;
+    }
+    if scheme == presets::BALANCED {
+        presets::guard::manual_ac_change()?;
     }
     let canonical = decode_igpu_mode(Some(intel_v), Some(amd_v));
     let _ = registry::write_hkcu_string(H_SUPER_KEY, "Power.IgpuMode", Some(canonical));
@@ -1247,6 +1267,8 @@ pub fn retry_auto_saver_if_needed() {
 
 pub fn read_state() -> PowerTuningState {
     PowerTuningState {
+        ac_presets: presets::available(),
+        guarded_preset: presets::guard::target().unwrap_or_default(),
         turbo_mode: read_turbo_mode(),
         igpu_mode: read_igpu_mode(),
         adaptive_brightness: read_adaptive_brightness(),

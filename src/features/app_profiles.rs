@@ -16,7 +16,7 @@ pub struct AppProfileRule {
     pub color_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppProfilesState {
     pub enabled: bool,
@@ -376,6 +376,7 @@ fn apply_rule(rule: &AppProfileRule) {
         g.applied = next_applied;
         g.dirty = next_dirty;
     }
+    crate::reactor::notify_refresh();
 }
 
 fn restore_baseline_with<FRestore>(
@@ -415,13 +416,16 @@ fn restore_locked() {
     if state.applied.is_some() {
         super::panel_color::foreground(None);
     }
-    restore_baseline_with(
+    let restored = restore_baseline_with(
         &mut state.applied,
         &mut state.dirty,
         &mut state.baseline,
         restore_selected_fields,
     );
     *state_lock().lock().unwrap_or_else(|e| e.into_inner()) = state;
+    if restored.any() {
+        crate::reactor::notify_refresh();
+    }
 }
 
 /// Don't discard the in-memory baseline if a maintenance request cannot restore it.
