@@ -264,6 +264,8 @@ impl MainWindow {
             }
             MainMsg::RunFanDiagnostics => {
                 if !self.fan_diag_loading {
+                    self.error = None;
+                    self.info = None;
                     self.scan_fans(ctx);
                 }
             }
