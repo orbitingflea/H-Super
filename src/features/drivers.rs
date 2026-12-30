@@ -2508,6 +2508,7 @@ mod backup_tests {
                 "NPU",
                 "32.0.100.3159",
             ),
+            (npu, "AMD NPU Device", "32.0.1.2", "NPU", "32.0.1.2"),
             (
                 SYSTEM,
                 "Intel(R) Serial IO I2C Host Controller",
@@ -2578,6 +2579,25 @@ mod backup_tests {
             package_name("MEP 1.0.41.0_ Firmware", "1.0.41.0"),
             crate::i18n::t("Windows Studio Effects")
         );
+    }
+
+    #[test]
+    fn vendor_qualifiers_distinguish_packages() {
+        let amd = device(
+            "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}",
+            "AMD NPU Device",
+            "32.0.1.2",
+        );
+        for title in ["Intel NPU", "iVPU", "NPU_Intel"] {
+            assert_eq!(
+                installed_driver_version("Other", title, "32.0.1.2", std::slice::from_ref(&amd)),
+                None
+            );
+        }
+        for title in ["FingerPrint_Goodix", "Bluetooth_Realtek"] {
+            let label = package_name(&format!("{title} 1.2_Firmware"), "1.2");
+            assert!(label.ends_with(title.split_once('_').unwrap().1), "{label}");
+        }
     }
 
     #[test]

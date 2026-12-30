@@ -13,7 +13,7 @@ pub(super) enum Component {
     IntelIsh,
     Fingerprint,
     IntelPmt,
-    IntelVpu,
+    Npu,
     IntelSerialIo,
     IntelMe,
     HonorCamera,
@@ -40,7 +40,7 @@ impl Component {
             "ish" | "intelish" | "intelintegratedsensorhub" => Self::IntelIsh,
             "fingerprint" => Self::Fingerprint,
             "ipmt" | "intelpmt" | "intelplatformmonitoringtechnology" => Self::IntelPmt,
-            "npu" | "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::IntelVpu,
+            "npu" | "ivpu" | "intelvpu" | "intelnpu" | "intelaiboost" => Self::Npu,
             "serialio" | "intelserialio" => Self::IntelSerialIo,
             "csme" | "intelme" | "intelmei" | "intelmanagementengineinterface" => Self::IntelMe,
             "honorcamera" => Self::HonorCamera,
@@ -122,12 +122,14 @@ impl Component {
                     && (desc.contains("platform monitoring technology")
                         || has_whole_word(desc, "pmt"))
             }
-            Self::IntelVpu => {
+            Self::Npu => {
                 class == "{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}"
-                    && intel
-                    && (desc.contains("ai boost")
-                        || has_whole_word(desc, "npu")
-                        || has_whole_word(desc, "vpu"))
+                    && (!(package.contains("intel") || package.contains("ivpu")) || intel)
+                    && ["amd", "qualcomm"]
+                        .iter()
+                        .all(|vendor| !package.contains(vendor) || desc.contains(vendor))
+                    && (has_whole_word(desc, "npu")
+                        || intel && (desc.contains("ai boost") || has_whole_word(desc, "vpu")))
             }
             Self::IntelSerialIo => {
                 system
@@ -160,7 +162,7 @@ impl Component {
             Self::IntelWlan => t("Intel Wi-Fi"),
             Self::Bluetooth => t("Bluetooth"),
             Self::IntelPmt => t("Intel platform monitoring (PMT)"),
-            Self::IntelVpu => t("Neural processor (NPU)"),
+            Self::Npu => t("Neural processor (NPU)"),
             Self::IntelSerialIo => t("Serial I/O controller"),
             Self::IntelMe => t("Intel Management Engine"),
             Self::IntelSst => t("Intel Smart Sound (SST)"),
@@ -211,10 +213,15 @@ pub fn package_name(title: &str, version: &str) -> String {
     if name.is_empty() {
         return title.to_owned();
     }
-    let mut label = Component::from_title(name)
-        .filter(|_| !name.contains(|c: char| c.is_ascii_digit()))
+    let (base, qualifier) = name.split_once('_').unwrap_or((name, ""));
+    let mut label = Component::from_title(base)
+        .filter(|_| !base.contains(|c: char| c.is_ascii_digit()))
         .map(Component::label)
-        .unwrap_or_else(|| category_name(&name.replace('_', " ")));
+        .unwrap_or_else(|| category_name(base));
+    for part in qualifier.split('_').filter(|s| !s.is_empty()) {
+        label.push(' ');
+        label.push_str(part);
+    }
     if !suffix.trim().is_empty() {
         label.push(' ');
         label.push_str(suffix.trim());
