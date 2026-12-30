@@ -950,7 +950,6 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
         || joined.contains("management engine")
         || joined.contains("dptf")
         || joined.contains("dynamic tuning")
-        || joined.contains("npu")
         || joined.contains("thunderbolt")
         || joined.contains("чипсет")
         || joined.contains("набор микросхем")
@@ -962,7 +961,6 @@ fn driver_matches_package(category: &str, title: &str, entry: &InstalledDriverEn
             || desc.contains("serial io")
             || desc.contains("management engine")
             || desc.contains("dynamic tuning")
-            || desc.contains("npu")
             || desc.contains("thunderbolt");
     }
 
@@ -1014,14 +1012,15 @@ fn installed_driver_version(
     entries: &[InstalledDriverEntry],
 ) -> Option<String> {
     let offered = parse_version_tuple(remote);
+    let joined = format!("{category} {title}").to_lowercase();
     let component = if offered.len() >= 2 {
         Component::from_title(title)
+            .or_else(|| has_whole_word(&joined, "npu").then_some(Component::Npu))
     } else if parse_remote_yyyymmdd(remote).is_some() && is_biometric_package(category, title) {
         Some(Component::Fingerprint)
     } else {
         return None;
     };
-    let joined = format!("{category} {title}").to_lowercase();
     let mut matched: Option<&[u32]> = None;
     for entry in entries {
         let local = entry.version.as_slice();
@@ -2588,10 +2587,28 @@ mod backup_tests {
             "AMD NPU Device",
             "32.0.1.2",
         );
-        for title in ["Intel NPU", "iVPU", "NPU_Intel"] {
+        for title in [
+            "Intel NPU",
+            "iVPU",
+            "NPU_Intel",
+            "Intel_NPU",
+            "Qualcomm NPU",
+        ] {
             assert_eq!(
                 installed_driver_version("Other", title, "32.0.1.2", std::slice::from_ref(&amd)),
                 None
+            );
+        }
+        for title in ["AMD NPU", "AMD_NPU"] {
+            assert_eq!(
+                installed_driver_version(
+                    "Other",
+                    title,
+                    "31.0.1.2",
+                    &[amd.clone(), device(SYSTEM, "Unrelated", "31.0.1.2")]
+                )
+                .as_deref(),
+                Some("32.0.1.2")
             );
         }
         for title in ["FingerPrint_Goodix", "Bluetooth_Realtek"] {
