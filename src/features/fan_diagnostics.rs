@@ -1,20 +1,12 @@
 use crate::features::{charge_limit, power_tuning};
 use crate::hardware::sensors;
 use crate::native::win32;
+use power_tuning::presets::{self, Change, Source};
+use power_tuning::{read_power_value, write_power_value, ASPM, PCI, SUB_PROCESSOR};
 use serde::Serialize;
-use std::ptr::null_mut;
 use windows::core::GUID;
-use windows::Win32::Foundation::{LocalFree, HLOCAL};
-use windows::Win32::System::Power::{
-    PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerSetActiveScheme,
-    PowerWriteACValueIndex, PowerWriteDCValueIndex,
-};
 
-const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
 const PROCTHROTTLEMIN: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
-
-const SUB_PCIEXPRESS: GUID = GUID::from_u128(0x501a4d13_42af_4429_9fd1_a8218c268e20);
-const ASPM: GUID = GUID::from_u128(0xee12f906_d277_404b_b6da_e5fa1a576df5);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,49 +27,10 @@ pub struct FanDiagnosticsReport {
     pub findings: Vec<DiagnosticFinding>,
 }
 
-fn read_power_idx(sub: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
-    unsafe {
-        let mut scheme: *mut GUID = null_mut();
-        if PowerGetActiveScheme(None, &mut scheme).is_err() || scheme.is_null() {
-            return None;
-        }
-        let mut val = 0u32;
-        let ok = if dc {
-            PowerReadDCValueIndex(None, Some(scheme), Some(sub), Some(setting), &mut val) == 0
-        } else {
-            PowerReadACValueIndex(None, Some(scheme), Some(sub), Some(setting), &mut val).0 == 0
-        };
-        let _ = LocalFree(HLOCAL(scheme as *mut _));
-        if ok {
-            Some(val)
-        } else {
-            None
-        }
-    }
-}
-
-fn write_power_idx(sub: &GUID, setting: &GUID, ac: bool, dc: bool, val: u32) -> Result<(), String> {
-    unsafe {
-        let mut scheme: *mut GUID = null_mut();
-        if PowerGetActiveScheme(None, &mut scheme).is_err() || scheme.is_null() {
-            return Err("Could not read active power scheme".into());
-        }
-        if ac {
-            let _ = PowerWriteACValueIndex(None, scheme, Some(sub), Some(setting), val);
-        }
-        if dc {
-            let _ = PowerWriteDCValueIndex(None, scheme, Some(sub), Some(setting), val);
-        }
-        let _ = PowerSetActiveScheme(None, Some(scheme));
-        let _ = LocalFree(HLOCAL(scheme as *mut _));
-        Ok(())
-    }
-}
-
 pub fn apply_fix(fix_id: &str) -> Result<(), String> {
     match fix_id {
-        "fix-throttle-min" => write_power_idx(&SUB_PROCESSOR, &PROCTHROTTLEMIN, true, true, 5),
-        "fix-pcie-aspm" => write_power_idx(&SUB_PCIEXPRESS, &ASPM, false, true, 2),
+        "fix-throttle-min" => write_power_value(&SUB_PROCESSOR, &PROCTHROTTLEMIN, true, true, 5),
+        "fix-pcie-aspm" => presets::change(Source::current()?, Change::BatteryPcieSavings),
         "fix-turbo-efficient" => power_tuning::set_turbo_mode("efficient"),
         _ => Err(format!("Unknown diagnostic fix: {fix_id}")),
     }
@@ -199,9 +152,9 @@ pub fn run_diagnostics() -> FanDiagnosticsReport {
     let plugged_in = win32::get_power_state().plugged_in;
     let dgpu_state = win32::read_dgpu_power_state();
     let snap = sensors::read_all();
-    let proc_min_ac = read_power_idx(&SUB_PROCESSOR, &PROCTHROTTLEMIN, false);
-    let proc_min_dc = read_power_idx(&SUB_PROCESSOR, &PROCTHROTTLEMIN, true);
-    let aspm_dc = read_power_idx(&SUB_PCIEXPRESS, &ASPM, true);
+    let proc_min_ac = read_power_value(&SUB_PROCESSOR, &PROCTHROTTLEMIN, false);
+    let proc_min_dc = read_power_value(&SUB_PROCESSOR, &PROCTHROTTLEMIN, true);
+    let aspm_dc = read_power_value(&PCI, &ASPM, true);
     let turbo = power_tuning::read_turbo_mode();
     let (_, charge_turbo) = charge_limit::read_charge_turbo();
 

@@ -23,7 +23,8 @@ pub struct KeyboardState {
     pub current: Option<String>,
     pub chosen: Option<String>,
     pub auto_supported: bool,
-    pub idle_seconds: u16,
+    pub idle_seconds: Option<u16>,
+    pub fn_mode: Option<String>,
     pub schedule_enabled: bool,
     pub schedule_start_hour: u32,
     pub schedule_end_hour: u32,
@@ -35,7 +36,6 @@ pub struct KeyboardState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotkeysState {
-    pub fn_mode: Option<String>,
     pub f10_action: String,
     pub f10_command: Option<String>,
     pub f11_action: String,
@@ -75,7 +75,6 @@ pub struct PerformanceState {
     pub honor_supported: bool,
     pub hunter_supported: bool,
     pub honor_mode: String,
-    pub windows_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -114,13 +113,11 @@ pub struct AppSnapshot {
     pub sync_external_brightness: bool,
     pub dps_disabled: bool,
     pub oem_services_active: bool,
-    pub qax_services_installed: bool,
-    pub qax_services_running: bool,
+    pub qax: Option<crate::maintenance::installer::qax::Status>,
     pub sound: SoundState,
     pub camera_off: bool,
     pub mic_muted: Option<bool>,
-    pub touchscreen_supported: bool,
-    pub touchscreen_off: bool,
+    pub touchscreen_enabled: Option<bool>,
     pub touchpad_enabled: bool,
     pub touchpad_disable_with_mouse: bool,
     pub wifi_enabled: Option<bool>,
@@ -131,7 +128,6 @@ pub struct AppSnapshot {
     pub lid_keep_dc: bool,
     pub lid_power_on_supported: bool,
     pub lid_power_on_enabled: bool,
-    pub power_unlock_enabled: bool,
     pub performance: PerformanceState,
     pub power_tuning: crate::features::power_tuning::PowerTuningState,
     pub app_profiles: crate::features::app_profiles::AppProfilesState,
@@ -227,13 +223,11 @@ impl AppSnapshot {
             sync_external_brightness: false,
             dps_disabled: false,
             oem_services_active: false,
-            qax_services_installed: false,
-            qax_services_running: false,
+            qax: None,
             sound: Default::default(),
             camera_off: false,
             mic_muted: None,
-            touchscreen_supported: devices::is_touchscreen_supported(),
-            touchscreen_off: false,
+            touchscreen_enabled: None,
             touchpad_enabled: false,
             touchpad_disable_with_mouse: false,
             wifi_enabled: None,
@@ -244,7 +238,6 @@ impl AppSnapshot {
             lid_keep_dc: false,
             lid_power_on_supported: false,
             lid_power_on_enabled: false,
-            power_unlock_enabled: false,
             performance: Default::default(),
             power_tuning: Default::default(),
             app_profiles: Default::default(),
@@ -287,11 +280,9 @@ impl AppSnapshot {
         self.sound.mic_scene_supported = scene.is_some();
         self.sound.mic_scene = scene.map(|s| s.as_str().to_string());
         self.camera_off = devices::is_camera_off();
-        self.touchscreen_off = devices::is_touchscreen_disabled().unwrap_or(false);
         self.touchpad_disable_with_mouse = devices::is_touchpad_disable_with_mouse();
         self.vbs_enabled = devices::is_vbs_enabled();
         self.osd_enabled = crate::ui::osd_window::is_osd_enabled();
-        self.power_unlock_enabled = devices::is_power_unlock_enabled();
     }
 
     pub fn read_control_settings(&mut self) {
@@ -308,7 +299,8 @@ impl AppSnapshot {
             chosen: registry::read_hkcu_string(H_SUPER_KEY, "Light.Chosen"),
             auto_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Light.AutoSupported")
                 .unwrap_or(true),
-            idle_seconds: keyboard_light::get_idle_timeout(),
+            idle_seconds: self.keyboard.idle_seconds,
+            fn_mode: self.keyboard.fn_mode.take(),
             schedule_enabled: registry::read_hkcu_flag(H_SUPER_KEY, "Light.ScheduleEnabled")
                 .unwrap_or(false),
             schedule_start_hour: registry::read_hkcu_dword(H_SUPER_KEY, "Light.ScheduleStartHour")
@@ -320,35 +312,29 @@ impl AppSnapshot {
             off_on_lock: keyboard_light::is_off_on_lock(),
             off_on_low_battery: keyboard_light::is_off_on_low_battery(),
         };
+        use crate::features::touchpad::{self, TouchpadCmd};
         self.touchpad = TouchpadState {
             present: self.touchpad.present,
-            vibration: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.Vibration"),
-            press_sensitivity: registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.PressSensitivity"),
-            brightness_edge: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Brightness")
-                .unwrap_or(true),
-            volume_edge: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Volume")
-                .unwrap_or(true),
-            knuckle_screenshot: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.KnuckleScreenshot")
-                .unwrap_or(false),
-            window_corners: registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
-                .unwrap_or(false),
+            vibration: touchpad::vibration(),
+            press_sensitivity: touchpad::sensitivity(),
+            brightness_edge: touchpad::gesture(TouchpadCmd::BrightnessEdge),
+            volume_edge: touchpad::gesture(TouchpadCmd::VolumeEdge),
+            knuckle_screenshot: touchpad::gesture(TouchpadCmd::KnuckleScreenshot),
+            window_corners: touchpad::gesture(TouchpadCmd::WindowCorners),
         };
         self.performance = PerformanceState {
-            honor_supported: registry::read_hkcu_flag(H_SUPER_KEY, "Performance.Supported")
-                .unwrap_or(true),
+            honor_supported: performance_mode::is_supported(),
             hunter_supported: self.gpu_mux.supported
                 || registry::read_hkcu_flag(H_SUPER_KEY, "Performance.HunterSupported")
                     .unwrap_or(false)
                 || performance_mode::current_stored_state() == "Hunter",
             honor_mode: performance_mode::current_stored_state(),
-            windows_mode: self.performance.windows_mode.take(),
         };
     }
 }
 
 pub fn read_hotkeys() -> HotkeysState {
     HotkeysState {
-        fn_mode: registry::read_hkcu_string(H_SUPER_KEY, "Keys.FnMode"),
         f10_action: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10")
             .unwrap_or_else(|| "HSuper".to_string()),
         f10_command: registry::read_hkcu_string(H_SUPER_KEY, "Keys.F10Command"),
@@ -428,7 +414,8 @@ mod tests {
                 current: Some("Dim".into()),
                 chosen: Some("Dim".into()),
                 auto_supported: true,
-                idle_seconds: 30,
+                idle_seconds: Some(30),
+                fn_mode: Some("Standard".into()),
                 schedule_enabled: false,
                 schedule_start_hour: 19,
                 schedule_end_hour: 7,
@@ -437,7 +424,6 @@ mod tests {
                 off_on_low_battery: false,
             },
             hotkeys: HotkeysState {
-                fn_mode: Some("Function".into()),
                 f10_action: "HSuper".into(),
                 f10_command: None,
                 f11_action: "ClipboardSidebar".into(),
@@ -488,8 +474,7 @@ mod tests {
             sync_external_brightness: false,
             dps_disabled: false,
             oem_services_active: false,
-            qax_services_installed: false,
-            qax_services_running: false,
+            qax: None,
             sound: SoundState {
                 spatial_supported: true,
                 spatial_audio: Some(false),
@@ -499,8 +484,7 @@ mod tests {
             },
             camera_off: false,
             mic_muted: Some(false),
-            touchscreen_supported: false,
-            touchscreen_off: false,
+            touchscreen_enabled: None,
             touchpad_enabled: true,
             touchpad_disable_with_mouse: false,
             wifi_enabled: Some(true),
@@ -511,23 +495,17 @@ mod tests {
             lid_keep_dc: false,
             lid_power_on_supported: false,
             lid_power_on_enabled: false,
-            power_unlock_enabled: false,
             performance: PerformanceState {
                 honor_supported: true,
                 hunter_supported: true,
                 honor_mode: "Smart".into(),
-                windows_mode: Some("Balanced".into()),
             },
             power_tuning: crate::features::power_tuning::PowerTuningState {
-                ac_presets: None,
-                guarded_preset: None,
-                turbo_mode: "default".into(),
-                igpu_mode: "balanced".into(),
+                current: None,
                 adaptive_brightness: false,
                 sleep_hibernate_dc_secs: 0,
-                battery_saver_threshold: 20,
+                battery_saver_threshold: Some(20),
                 auto_saver_enabled: false,
-                auto_saver_disable_turbo: true,
                 auto_saver_dim_delta: 20,
             },
             app_profiles: crate::features::app_profiles::AppProfilesState {

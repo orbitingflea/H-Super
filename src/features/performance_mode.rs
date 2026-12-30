@@ -28,13 +28,17 @@ pub fn read_from_bios() -> Result<Option<&'static str>, BiosError> {
         .map(|reply| bios::byte(&reply, 1).and_then(decode_state))
 }
 
+pub fn is_supported() -> bool {
+    registry::read_hkcu_flag(H_SUPER_KEY, "Performance.Supported").unwrap_or(false)
+}
+
 pub fn publish_bios_mode(mode: &Result<Option<&str>, BiosError>) {
     match mode {
         Ok(Some(state)) => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Supported", Some(true));
             store_known_state(state);
         }
-        Err(BiosError::Refused(_, _)) => {
+        Ok(None) | Err(BiosError::Refused(_, _)) => {
             let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Performance.Supported", Some(false));
         }
         _ => {}

@@ -44,6 +44,43 @@ pub fn send(cmd: TouchpadCmd, value: u8) -> Result<(), String> {
     win32::write_hid_report(&dev.path, &report)
 }
 
+fn oem(name: &str) -> Option<String> {
+    registry::read_hkcu_string(r"Software\PCManager\TouchPadSetting", name)
+}
+
+pub fn vibration() -> Option<String> {
+    registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.Vibration")
+        .or_else(|| oem("shock"))
+        .and_then(|v| parse_vibration(&v).ok().map(|(_, label)| label.into()))
+}
+
+pub fn sensitivity() -> Option<String> {
+    registry::read_hkcu_string(H_SUPER_KEY, "Touchpad.PressSensitivity")
+        .or_else(|| oem("sensitivity"))
+        .and_then(|v| parse_press(&v).ok().map(|(_, label)| label.into()))
+}
+
+pub fn gesture(cmd: TouchpadCmd) -> bool {
+    let (name, fallback, default) = match cmd {
+        TouchpadCmd::BrightnessEdge => (
+            "Touchpad.Edge.Brightness",
+            "EdgeGestureAdjusBrightness",
+            true,
+        ),
+        TouchpadCmd::VolumeEdge => ("Touchpad.Edge.Volume", "EdgeGestureAdjusVolume", true),
+        TouchpadCmd::KnuckleScreenshot => {
+            ("Touchpad.KnuckleScreenshot", "KnuckleScreenShot", false)
+        }
+        TouchpadCmd::WindowCorners => ("Touchpad.WindowCorners", "EdgeGestureCloesOrMinWnd", false),
+        _ => return false,
+    };
+    registry::read_hkcu_flag(H_SUPER_KEY, name).unwrap_or_else(|| match oem(fallback).as_deref() {
+        Some("0") => false,
+        Some("1") => true,
+        _ => default,
+    })
+}
+
 fn parse_vibration(level: &str) -> Result<(u8, &'static str), String> {
     match level.to_ascii_lowercase().as_str() {
         "soft" | "0" => Ok((0u8, "Soft")),
@@ -190,8 +227,7 @@ pub fn start_event_listeners() {
                 }
                 match buf[1] {
                     0x03 if (buf[2] == 1 || buf[2] == 2) => {
-                        if registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Brightness")
-                            .unwrap_or(true)
+                        if gesture(TouchpadCmd::BrightnessEdge)
                             && last_bright_step.elapsed().as_millis() >= 150
                         {
                             last_bright_step = std::time::Instant::now();
@@ -199,8 +235,7 @@ pub fn start_event_listeners() {
                         }
                     }
                     0x04 if (buf[2] == 1 || buf[2] == 2) => {
-                        if registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.Edge.Volume")
-                            .unwrap_or(true)
+                        if gesture(TouchpadCmd::VolumeEdge)
                             && last_vol_step.elapsed().as_millis() >= 150
                         {
                             last_vol_step = std::time::Instant::now();
@@ -208,16 +243,13 @@ pub fn start_event_listeners() {
                         }
                     }
                     0x06 => {
-                        if registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.KnuckleScreenshot")
-                            .unwrap_or(false)
-                        {
+                        if gesture(TouchpadCmd::KnuckleScreenshot) {
                             let _ = win32::open_shell_target("ms-screenclip:");
                         }
                     }
                     0x08 | 0x09
                         if buf[2] == 0
-                            && registry::read_hkcu_flag(H_SUPER_KEY, "Touchpad.WindowCorners")
-                                .unwrap_or(false)
+                            && gesture(TouchpadCmd::WindowCorners)
                             && last_corner.elapsed().as_millis() >= 400 =>
                     {
                         last_corner = std::time::Instant::now();
@@ -235,6 +267,18 @@ pub fn start_event_listeners() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "reads local touchpad preferences without sending reports"]
+    fn read_local_touchpad() {
+        println!(
+            "Vibration: {:?}; sensitivity: {:?}",
+            vibration(),
+            sensitivity()
+        );
+        assert!(vibration().is_some());
+        assert!(sensitivity().is_some());
+    }
 
     #[test]
     fn builds_goodix_hid_output_reports_correctly() {

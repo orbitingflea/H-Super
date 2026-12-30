@@ -454,6 +454,18 @@ pub(crate) fn combo_row(
     selected: Option<usize>,
     on_changed: Callback<Option<usize>>,
 ) -> View {
+    control_row(
+        title,
+        ComboBox::new()
+            .min_width(120.0)
+            .items_source(items)
+            .selected_index(selected)
+            .on_selection_changed(on_changed)
+            .into(),
+    )
+}
+
+pub(crate) fn control_row(title: &str, control: View) -> View {
     Border::new()
         .padding(Thickness::new(18.0, 10.0, 18.0, 10.0))
         .content(
@@ -464,14 +476,10 @@ pub(crate) fn combo_row(
                     TextBlock::new()
                         .text(title)
                         .font_size(14.0)
+                        .text_wrapping(TextWrapping::Wrap)
                         .vertical_alignment(VerticalAlignment::Center)
                         .grid_column(0),
-                    ComboBox::new()
-                        .min_width(120.0)
-                        .items_source(items)
-                        .selected_index(selected)
-                        .on_selection_changed(on_changed)
-                        .grid_column(1),
+                    Border::new().grid_column(1).content(control),
                 )),
         )
         .into()

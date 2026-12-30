@@ -1,4 +1,4 @@
-use crate::features::power_tuning::presets::guard;
+use crate::features::power_tuning::presets::{self, Policy, Source, AC_KEY, DC_KEY};
 use crate::native::registry;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -49,9 +49,8 @@ fn setting_type(name: &str) -> Option<SettingType> {
         | "Keys.WinLockMode"
         | "Light.Chosen"
         | "Light.ScheduleLevel"
-        | guard::KEY
-        | "Power.IgpuMode"
-        | "Power.TurboMode"
+        | AC_KEY
+        | DC_KEY
         | "Touchpad.PressSensitivity"
         | "Touchpad.Vibration" => Some(SettingType::Text),
         "App.MetricsCsvFlushSecs"
@@ -95,9 +94,7 @@ fn setting_type(name: &str) -> Option<SettingType> {
         | "Light.OffOnLock"
         | "Light.OffOnLowBattery"
         | "Light.ScheduleEnabled"
-        | "Power.AutoSaverDisableTurbo"
         | "Power.AutoSaverEnabled"
-        | "Power.Unlock"
         | "Sound.Spatial"
         | "Touchpad.DisableWithMouse"
         | "Touchpad.Edge.Brightness"
@@ -123,21 +120,22 @@ fn validate_choice(name: &str, value: &BackupValue) -> bool {
                 "Display.PanelGamut" => n <= 3,
                 "Light.ScheduleStartHour" | "Light.ScheduleEndHour" => n < 24,
                 "Power.AutoSaverDimDelta" | "Power.BatterySaverThreshold" => n <= 100,
-                "Light.IdleSeconds" => u16::try_from(n).is_ok(),
+                "Light.IdleSeconds" => u16::try_from(n)
+                    .is_ok_and(|s| crate::features::keyboard_light::IDLE_CHOICES.contains(&s)),
                 "App.MetricsIntervalSecs" => crate::features::metrics::normalize_interval(n) == n,
                 "App.MetricsCsvFlushSecs" => crate::features::metrics::normalize_csv_flush(n) == n,
                 _ => true,
             }
         }
         (Some(SettingType::Text), BackupValue::Str(v)) if !v.contains('\0') => match name {
+            "Keys.FnMode" => crate::features::fn_lock::canonical_mode(v).is_ok(),
             "Charge.Chosen" => crate::features::charge_limit::range(v).is_ok(),
             "App.Theme" => matches!(v.as_str(), "light" | "dark" | "system"),
             "App.Backdrop" => matches!(v.as_str(), "mica" | "acrylic" | "none"),
             "App.PcManagerCompat" => matches!(v.as_str(), "auto" | "full" | "yield"),
             "App.TrayMenuStyle" => matches!(v.as_str(), "large" | "standard"),
             "Gpu.Mode" => matches!(v.as_str(), "Discrete" | "Integrated" | "Smart" | "Hybrid"),
-            "Power.TurboMode" => crate::features::power_tuning::encode_turbo_mode(v).is_ok(),
-            guard::KEY => guard::parse(v).is_ok(),
+            AC_KEY | DC_KEY => Policy::parse(v).is_ok(),
             _ => true,
         },
         _ => false,
@@ -232,8 +230,10 @@ pub fn export_to(path: &std::path::Path) -> Result<(), String> {
             map.insert(k, BackupValue::Str(s.to_string()));
         }
     }
-    map.entry(guard::KEY.into())
-        .or_insert_with(|| BackupValue::Str(guard::OFF.into()));
+    for key in [AC_KEY, DC_KEY] {
+        map.entry(key.into())
+            .or_insert_with(|| BackupValue::Str("off".into()));
+    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -284,9 +284,14 @@ pub fn import_from(path: &std::path::Path) -> Result<usize, String> {
     let values = read_text(&content)?;
     let result = apply_values_with(
         values,
-        |name, v| registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
+        |name, v| match name {
+            "Light.IdleSeconds" => crate::features::keyboard_light::apply_idle_timeout(v as u16),
+            _ => registry::write_hkcu_dword(registry::H_SUPER_KEY, name, Some(v)),
+        },
         |name, s| match name {
-            guard::KEY => guard::import(s),
+            "Keys.FnMode" => crate::features::fn_lock::set_mode(s),
+            AC_KEY => presets::import(Source::Ac, s),
+            DC_KEY => presets::import(Source::Battery, s),
             _ => registry::write_hkcu_string(registry::H_SUPER_KEY, name, Some(s)),
         },
     );
@@ -305,12 +310,14 @@ mod tests {
 
     #[test]
     fn round_trips_guarded_presets_and_explicit_off() {
-        for value in ["off", "light", "cpu", "gpu", "saver"] {
-            let values = BTreeMap::from([(guard::KEY.to_owned(), BackupValue::Str(value.into()))]);
-            assert_eq!(read_text(&write_text(&values)).unwrap(), values);
-        }
-        for invalid in ["1", "\"other\"", "\"\""] {
-            assert!(read_text(&format!("{HEADER}\n{} = {invalid}", guard::KEY)).is_err());
+        for key in [AC_KEY, DC_KEY] {
+            for value in ["off", "custom", "light", "cpu", "gpu", "saver"] {
+                let values = BTreeMap::from([(key.to_owned(), BackupValue::Str(value.into()))]);
+                assert_eq!(read_text(&write_text(&values)).unwrap(), values);
+            }
+            for invalid in ["1", "\"other\"", "\"\""] {
+                assert!(read_text(&format!("{HEADER}\n{} = {invalid}", key)).is_err());
+            }
         }
     }
 

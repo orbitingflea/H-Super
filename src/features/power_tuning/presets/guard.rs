@@ -2,60 +2,11 @@ use super::*;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-
-pub const KEY: &str = "Power.GuardedPreset";
-pub const OFF: &str = "off";
 const CHECK: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(60);
 
-pub fn parse(value: &str) -> Result<Option<Preset>, String> {
-    if value == OFF {
-        return Ok(None);
-    }
-    Preset::ALL
-        .into_iter()
-        .find(|p| p.id() == value)
-        .map(Some)
-        .ok_or_else(|| format!("Invalid {KEY}"))
-}
-
-pub fn target() -> Result<Option<Preset>, String> {
-    Ok(registry::try_read_hkcu_string(H_SUPER_KEY, KEY)?.and_then(|s| parse(&s).ok().flatten()))
-}
-
-pub fn import(value: &str) -> Result<(), String> {
-    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    save(parse(value)?)
-}
-
-pub(super) fn save(preset: Option<Preset>) -> Result<(), String> {
-    registry::write_hkcu_string(H_SUPER_KEY, KEY, Some(preset.map_or(OFF, Preset::id)))?;
-    if let Some(worker) = WORKER.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = worker.wake.send(());
-    }
-    Ok(())
-}
-
-pub fn set(preset: Option<Preset>) -> Result<(), String> {
-    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(preset) = preset {
-        if probe(&Windows::open()?).and_then(|p| p.selected) != Some(preset) {
-            return Err("Select an AC preset before enabling protection.".into());
-        }
-    }
-    save(preset)
-}
-
-pub(in crate::features::power_tuning) fn manual_ac_change() -> Result<(), String> {
-    if target()?.is_some() {
-        save(None)?;
-    }
-    Ok(())
-}
-
 pub(super) fn restore(
-    power: &mut impl AcPower,
+    power: &mut impl Power,
     preset: Preset,
     temporary: bool,
 ) -> Result<bool, String> {
@@ -63,32 +14,30 @@ pub(super) fn restore(
         return Ok(false);
     }
     let snapshot = Snapshot::read(power)?;
-    if snapshot.matches(preset) {
+    if !snapshot.supports_presets() || snapshot.matches(preset) {
         return Ok(false);
     }
-    snapshot.apply(power, preset, || Ok(()))?;
+    snapshot.apply(power, &snapshot.preset(preset)?, || Ok(()))?;
     Ok(true)
 }
 
 enum Outcome {
-    Disabled,
     Idle,
     Restored,
 }
 
 fn check() -> Result<Outcome, String> {
     let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(preset) = target()? else {
-        return Ok(Outcome::Disabled);
+    let source = Source::current()?;
+    let Policy::Protect(preset) = Policy::load(source)? else {
+        return Ok(Outcome::Idle);
     };
-    let mut status = SYSTEM_POWER_STATUS::default();
-    if !win32::is_active_console_session()
-        || unsafe { GetSystemPowerStatus(&mut status) }.is_err()
-        || status.ACLineStatus != 1
-    {
+    if !win32::is_active_console_session() || active_scheme() != Some(BALANCED) {
         return Ok(Outcome::Idle);
     }
-    if restore(&mut Windows::open()?, preset, temporary_profile()?)? {
+    let temporary = temporary_profile(BALANCED)?;
+    source.check()?;
+    if restore(&mut Windows::open(BALANCED, source), preset, temporary)? {
         Ok(Outcome::Restored)
     } else {
         Ok(Outcome::Idle)
@@ -109,13 +58,6 @@ pub fn start() {
         let mut consecutive = 0;
         loop {
             let delay = match check() {
-                Ok(Outcome::Disabled) => {
-                    consecutive = 0;
-                    if events.recv().is_err() {
-                        break;
-                    }
-                    continue;
-                }
                 Ok(Outcome::Idle) => {
                     consecutive = 0;
                     CHECK
@@ -130,7 +72,7 @@ pub fn start() {
                     }
                 }
                 Err(error) => {
-                    crate::maintenance::logger::warn(&format!("AC preset guard: {error}"));
+                    crate::maintenance::logger::warn(&format!("Power preset guard: {error}"));
                     RETRY
                 }
             };

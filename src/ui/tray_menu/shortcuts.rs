@@ -1,10 +1,11 @@
 use super::{is_item_visible, push_placed, TrayEntry};
 use crate::features::audio::{self, MicScene};
 use crate::features::charge_limit;
-use crate::features::power_tuning::presets::{self, Preset};
+use crate::features::power_tuning::presets::{self, Change, Preset, Source};
 use crate::i18n::t;
 use crate::native::registry::{self, H_SUPER_KEY};
 use crate::native::win32;
+use crate::ui::power_choices::{TURBO, WINDOWS};
 
 const SCENES: [(MicScene, &str); 3] = [
     (MicScene::Single, "Single person"),
@@ -26,15 +27,38 @@ fn item(key: String, label: &str, checked: bool) -> TrayEntry {
     }
 }
 
-fn power(selected: Option<Preset>) -> TrayEntry {
+fn power_key(source: Source, id: &str) -> String {
+    let prefix = match source {
+        Source::Ac => "ac",
+        Source::Battery => "dc",
+    };
+    format!("{prefix}_{id}")
+}
+
+fn power(source: Source, selected: Option<Preset>) -> TrayEntry {
     TrayEntry::Submenu {
         key: "sub_ac_presets",
-        label: t("Power presets (AC only)"),
+        label: t("Power presets"),
         items: Preset::ALL
             .into_iter()
-            .map(|p| item(format!("ac_{}", p.id()), p.label(), selected == Some(p)))
+            .map(Some)
+            .chain([None])
+            .map(|p| {
+                item(
+                    power_key(source, p.map_or("custom", Preset::id)),
+                    Preset::label(p),
+                    selected == p,
+                )
+            })
             .collect(),
     }
+}
+
+pub(super) fn options(source: Source, active: &str, choices: &[(&str, &str)]) -> Vec<TrayEntry> {
+    choices
+        .iter()
+        .map(|&(id, label)| item(power_key(source, id), label, id == active))
+        .collect()
 }
 
 fn microphone(scene: &str) -> TrayEntry {
@@ -68,10 +92,19 @@ fn charge(current: Option<&str>, once: bool) -> TrayEntry {
     }
 }
 
-pub(super) fn append(main: &mut Vec<TrayEntry>, more: &mut Vec<TrayEntry>) {
+pub(super) fn append(
+    current: Option<presets::Current>,
+    main: &mut Vec<TrayEntry>,
+    more: &mut Vec<TrayEntry>,
+) {
     if is_item_visible("ac_presets") {
-        if let Some(available) = presets::available() {
-            push_placed("ac_presets", power(available.selected), main, more);
+        if let Some(available) = current.filter(|p| p.supports_presets) {
+            push_placed(
+                "ac_presets",
+                power(available.source, available.selected),
+                main,
+                more,
+            );
         }
     }
     if is_item_visible("mic_scene") {
@@ -89,7 +122,7 @@ pub(super) fn append(main: &mut Vec<TrayEntry>, more: &mut Vec<TrayEntry>) {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action {
-    Power(Preset),
+    Power(Source, Change<'static>),
     Mic(MicScene),
     Charge(&'static str),
     ChargeOnce,
@@ -97,11 +130,22 @@ pub enum Action {
 
 impl Action {
     pub fn from_key(key: &str) -> Option<Self> {
-        if let Some(id) = key.strip_prefix("ac_") {
-            return Preset::ALL
-                .into_iter()
-                .find(|p| p.id() == id)
-                .map(Self::Power);
+        if let Some((prefix @ ("ac" | "dc"), id)) = key.split_once('_') {
+            let source = if prefix == "ac" {
+                Source::Ac
+            } else {
+                Source::Battery
+            };
+            let change = if id == "custom" {
+                Change::Custom
+            } else if let Some(p) = Preset::ALL.into_iter().find(|p| p.id() == id) {
+                Change::Select(p)
+            } else if let Some((v, _)) = TURBO.into_iter().find(|(v, _)| *v == id) {
+                Change::Turbo(v)
+            } else {
+                Change::Windows(WINDOWS.into_iter().find(|(v, _)| *v == id)?.0)
+            };
+            return Some(Self::Power(source, change));
         }
         if let Some(scene) = key.strip_prefix("mic_") {
             return MicScene::parse(scene).ok().map(Self::Mic);
@@ -117,7 +161,7 @@ impl Action {
 
     pub fn submit(self) {
         match self {
-            Self::Power(preset) => submit_setting(move || presets::apply(preset)),
+            Self::Power(source, change) => submit_setting(move || presets::change(source, change)),
             Self::Mic(scene) => {
                 audio::scenes::select(scene, |result| {
                     if let Err(error) = result {
@@ -184,15 +228,30 @@ mod tests {
     #[test]
     fn routes_preset_and_mic_choices_without_using_translated_labels() {
         assert_eq!(
-            actions(power(Some(Preset::Light))),
+            actions(power(Source::Ac, Some(Preset::Light))),
             [
-                (Action::Power(Preset::Saver), false),
-                (Action::Power(Preset::Light), true),
-                (Action::Power(Preset::Cpu), false),
-                (Action::Power(Preset::Gpu), false),
+                (
+                    Action::Power(Source::Ac, Change::Select(Preset::Saver)),
+                    false
+                ),
+                (
+                    Action::Power(Source::Ac, Change::Select(Preset::Light)),
+                    true
+                ),
+                (
+                    Action::Power(Source::Ac, Change::Select(Preset::Cpu)),
+                    false
+                ),
+                (
+                    Action::Power(Source::Ac, Change::Select(Preset::Gpu)),
+                    false
+                ),
+                (Action::Power(Source::Ac, Change::Custom), false),
             ]
         );
-        assert!(actions(power(None)).iter().all(|(_, checked)| !checked));
+        let custom = actions(power(Source::Battery, None));
+        assert_eq!(custom.iter().filter(|(_, checked)| *checked).count(), 1);
+        assert!(custom.contains(&(Action::Power(Source::Battery, Change::Custom), true)));
         assert_eq!(
             actions(microphone("Group")),
             [
@@ -220,7 +279,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let (mut main, mut more) = (Vec::new(), Vec::new());
-        append(&mut main, &mut more);
+        append(presets::current(), &mut main, &mut more);
         for menu in main.into_iter().chain(more) {
             if let TrayEntry::Submenu {
                 ref label,

@@ -8,13 +8,14 @@
 
 - **Home**: Live overview of your laptop — battery percentage, charging/plugged-in state, wattage, ETA to the active charge limit, battery wear %, charger wattage, performance mode, CPU/GPU temperatures, fan RPM, and quick-setting tiles. If the OEM WMI BIOS driver (`HnOsd`/`HwOsd`) is missing, a clear warning banner is shown at the top.
 - **Battery & Power**:
-  - **Tray shortcuts**: Both tray styles put AC presets, Realtek microphone noise reduction (single person, group or surroundings) and charge limits first when supported. Each can be moved to More or hidden independently. A temporary full charge has its own check mark, separate from turning the charge limit off.
-  - **Protect AC preset**: Optional, off by default. Protection follows preset switches and restores changes made outside H-Super. It pauses on battery, during temporary Turbo profiles and on other power plans. To keep a manual adjustment, turn protection off or use H-Super's AC Turbo, graphics or Windows mode controls, which turn it off automatically. Avoid running other power guards at the same time.
-  - **Power presets (AC only)**: On Windows 11 with the Balanced plan and supported integrated graphics, select Power saver, Light boost (2800 MHz across supported CPU classes), Max CPU or Max GPU. These change the plugged-in settings, not the battery settings or the BIOS power budget. The check mark reflects matching Windows settings, not measured clock speeds. A temporary Turbo profile must finish before switching presets.
+  - **Tray shortcuts**: Both tray styles put power presets, Realtek microphone noise reduction (single person, group or surroundings) and charge limits first when supported. Each can be moved to More or hidden independently. A temporary full charge has its own check mark, separate from turning the charge limit off.
+  - **Power presets**: On Windows 11 with the Balanced plan and supported integrated graphics, choose Power saver, Light boost (2800 MHz), Max CPU or Max GPU. Selection and protection are separate for plugged-in and battery use. **Apply to both** copies the current settings and protection to the other source once.
+  - **Protect preset**: Selecting a preset enables protection. Turn it off to allow external changes. Protection only runs for the current source and pauses on other plans or during a temporary Turbo profile. Wait for the profile to finish before writing or copying power settings.
+  - **Custom**: Keeps the current values, stops protection and shows available Windows mode, CPU boost and integrated graphics controls. Limited sets a 3.6 GHz cap. Switching to Custom alone preserves existing limits.
   - **Charge limit**: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%), plus **Charge Turbo** on supported models. Charging begins below the lower threshold and stops at the upper threshold.
   - **Charge to 100% once**: Temporarily lifts the limit for a trip and automatically restores your chosen preset once full or unplugged.
-  - **Performance mode**: **Balanced**, **Performance**, and **Hunter** (shown only on dGPU laptops that support Hunter mode), **CPU Turbo Boost** (*Full / Gaming ≤ 3.6 GHz / Efficient / Off*), **iGPU power mode**, and **BIOS Power Unlock**.
-  - **Autonomy & App Auto-Profiles**: **Sleep protection (`S0 → S4`)**, **Battery Saver threshold**, **Extended Battery Auto-Saver**, **App Auto-Profiles (`.exe`)**, Windows power overlay schemes, lid-close behavior on AC/battery, and one-click HTML **Battery report** (`powercfg /batteryreport`).
+  - **Performance mode (Fn+P)**: Firmware power limits are separate. Modes only appear when supported.
+  - **Autonomy & App Auto-Profiles**: **Sleep protection (`S0 → S4`)**, **Battery Saver threshold**, **Battery Auto-Saver** (screen dimming), **App Auto-Profiles (`.exe`)**, Windows power overlay schemes, lid-close behavior on AC/battery, and one-click HTML **Battery report** (`powercfg /batteryreport`).
 - **Graphics** *(NVIDIA dGPU models)*:
   - **GPU MUX**: Switch between Hybrid and Discrete GPU modes (requires a reboot to take effect).
   - **Live NVML readout**: Real-time GPU power draw (W) and graphics clock (MHz).
@@ -37,7 +38,7 @@
   - **Custom keybinds**: Configure up to 10 global 1–3 key chords (plus an optional **Numpad media pack** when a Numpad is detected).
 - **Touchpad**:
   - **Touchpad toggle**: Uses BIOS `02 10` with an automatic HID Touch Pad PnP fallback (`HID_DEVICE_UP:000D_U:0005`) for models where BIOS refuses software toggling.
-  - **Goodix HID features**: Press sensitivity, haptic vibration strength, left-edge brightness swipe, right-edge volume swipe, and knuckle double-tap screenshot.
+  - **Goodix HID features**: H-Super displays saved PC Manager values for settings you have not chosen yet. These are not hardware readings. Controls include press sensitivity, haptic vibration strength, left-edge brightness swipe, right-edge volume swipe, and knuckle double-tap screenshot.
 - **Sound**:
   - Switch or cycle **Audio output** devices, pick **Realtek APO microphone pickup scenes** (*Single person / Group / Surroundings*), and switch speakers between **Spatial** and **Stereo**.
 - **Metrics**:
