@@ -1,59 +1,63 @@
 use super::*;
 
 impl MainWindow {
+    fn edit_schedule(
+        &mut self,
+        ctx: &ComponentContext<Self>,
+        edit: impl FnOnce() + Send + 'static,
+    ) {
+        self.run_control(Probe::Controls, ctx, move || {
+            edit();
+            schedule::tick();
+            Ok(())
+        });
+    }
+
     pub(super) fn handle_input_display(&mut self, msg: MainMsg, ctx: &ComponentContext<Self>) {
         match msg {
             MainMsg::KbLight(val) => {
                 self.snap.keyboard.current = Some(val.to_string());
-                self.run_priv_async("keyboard-light", val, ctx);
+                self.run_priv_async(Probe::Controls, "keyboard-light", val, ctx);
             }
             MainMsg::KbTimeout(val) => {
                 if let Ok(secs) = val.parse::<u16>() {
                     self.snap.keyboard.idle_seconds = secs;
                 }
-                self.run_priv_async("keyboard-light-timeout", val, ctx);
+                self.run_priv_async(Probe::Controls, "keyboard-light-timeout", val, ctx);
             }
             MainMsg::ToggleKbSchedule(on) => {
-                schedule::set_enabled(on);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_enabled = on;
+                self.edit_schedule(ctx, move || schedule::set_enabled(on));
             }
             MainMsg::KbScheduleStart(Some(h)) => {
-                schedule::set_start_hour(h as u32);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_start_hour = h as u32;
+                self.edit_schedule(ctx, move || schedule::set_start_hour(h as u32));
             }
             MainMsg::KbScheduleStart(None) => {}
             MainMsg::KbScheduleEnd(Some(h)) => {
-                schedule::set_end_hour(h as u32);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_end_hour = h as u32;
+                self.edit_schedule(ctx, move || schedule::set_end_hour(h as u32));
             }
             MainMsg::KbScheduleEnd(None) => {}
             MainMsg::KbScheduleLevel(lvl) => {
-                schedule::set_level(lvl);
-                let _ = schedule::tick();
-                self.refresh(ctx);
+                self.snap.keyboard.schedule_level = lvl.into();
+                self.edit_schedule(ctx, move || schedule::set_level(lvl));
             }
             MainMsg::ToggleKbOffOnLock(on) => {
-                if let Err(e) = crate::features::keyboard_light::set_off_on_lock(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.snap.keyboard.off_on_lock = on;
+                self.run_control(Probe::Controls, ctx, move || {
+                    crate::features::keyboard_light::set_off_on_lock(on)
+                });
             }
             MainMsg::ToggleKbOffOnLowBattery(on) => {
-                if let Err(e) = crate::features::keyboard_light::set_off_on_low_battery(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.snap.keyboard.off_on_low_battery = on;
+                self.run_control(Probe::Controls, ctx, move || {
+                    crate::features::keyboard_light::set_off_on_low_battery(on)
+                });
             }
             MainMsg::FnMode(val) => {
                 self.snap.hotkeys.fn_mode = Some(val.to_string());
-                self.run_priv_async("fn-mode", val, ctx);
+                self.run_priv_async(Probe::Controls, "fn-mode", val, ctx);
             }
             MainMsg::WinLockMode(mode) => {
                 if let Err(e) = crate::features::win_key_lock::set_mode(mode, false) {
@@ -109,17 +113,14 @@ impl MainWindow {
                     self.error = Some(e);
                 } else {
                     self.error = None;
-                    self.refresh(ctx);
                 }
             }
             MainMsg::StartCustomBindCapture(target) => {
                 self.error = None;
                 custom_binds::start_capture(target);
-                self.refresh(ctx);
             }
             MainMsg::CancelCustomBindCapture => {
                 custom_binds::cancel_capture();
-                self.refresh(ctx);
             }
             MainMsg::CustomBindActionChanged { index, selected } => {
                 let Some(sel) = selected else {
@@ -144,16 +145,12 @@ impl MainWindow {
                     });
                 } else if let Err(e) = custom_binds::update_bind_action(index, act, None) {
                     self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
                 }
             }
             MainMsg::CustomBindProgramPicked { index, path } => {
                 if let Some(p) = path {
                     if let Err(e) = custom_binds::update_bind_action(index, "Custom", Some(&p)) {
                         self.error = Some(e);
-                    } else {
-                        self.refresh(ctx);
                     }
                 }
             }
@@ -161,8 +158,6 @@ impl MainWindow {
                 custom_binds::cancel_capture();
                 if let Err(e) = custom_binds::remove_bind(index) {
                     self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
                 }
             }
             MainMsg::AddNumpadMediaPack => {
@@ -170,15 +165,10 @@ impl MainWindow {
                     self.error = Some(e);
                 } else {
                     self.error = None;
-                    self.refresh(ctx);
                 }
             }
             MainMsg::TouchpadVibration(v) => {
-                if let Err(e) = touchpad::set_vibration(v) {
-                    self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Controls, ctx, move || touchpad::set_vibration(v));
             }
             MainMsg::TouchpadPress(v) => {
                 if let Err(e) = touchpad::set_press(v) {
@@ -216,7 +206,12 @@ impl MainWindow {
                 }
             }
             MainMsg::SetSpatialAudio(spatial) => {
-                self.run_priv("spatial-audio", if spatial { "true" } else { "false" }, ctx);
+                self.run_priv_async(
+                    Probe::Audio,
+                    "spatial-audio",
+                    if spatial { "true" } else { "false" },
+                    ctx,
+                );
             }
             MainMsg::SetAudioOutput(id) => {
                 if let Err(e) = crate::features::audio::set_default_output(&id) {
@@ -235,20 +230,20 @@ impl MainWindow {
                 }
             }
             MainMsg::SetMicScene(scene) => {
-                if let Err(e) = crate::features::audio::set_mic_scene(scene) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                let done = ctx.completion();
+                crate::features::audio::scenes::select(scene, move |result| {
+                    let _ = done.complete(MainMsg::MicSceneDone(result));
+                });
+            }
+            MainMsg::MicSceneDone(result) => {
+                self.error = result.err().map(|e| t(&e));
+                self.refresh(ctx);
             }
             MainMsg::DisplayRateHz(opt_hz) => {
-                self.error = match opt_hz {
+                self.run_control(Probe::Panel, ctx, move || match opt_hz {
                     Some(hz) => display::set_refresh_rate(hz),
                     None => display::set_auto_rate(true),
-                }
-                .err();
-                self.refresh(ctx);
+                });
             }
             MainMsg::ToggleSkipAutoRateFullscreen(on) => {
                 if let Err(e) = display::set_skip_auto_rate_fullscreen(on) {
@@ -271,33 +266,40 @@ impl MainWindow {
                 physical_index,
                 percent,
             } => {
-                match crate::features::external_display::set_brightness(
-                    &device_name,
-                    physical_index,
-                    percent,
-                ) {
+                self.refreshes.begin_write(Probe::External);
+                let done = ctx.completion();
+                std::thread::spawn(move || {
+                    let result = crate::features::external_display::set_brightness(
+                        &device_name,
+                        physical_index,
+                        percent,
+                    );
+                    let _ =
+                        done.complete(MainMsg::BrightnessDone(device_name, physical_index, result));
+                });
+            }
+            MainMsg::BrightnessDone(device_name, physical_index, result) => {
+                self.refreshes.end_write(Probe::External);
+                match result {
                     Ok(actual) => {
                         self.error = None;
-                        crate::state::set_cached_external_brightness(
-                            &device_name,
-                            physical_index,
-                            actual,
-                        );
-                        self.refresh(ctx);
+                        if let Some(mon) = self.snap.external_monitors.iter_mut().find(|m| {
+                            m.device_name == device_name && m.physical_index == physical_index
+                        }) {
+                            mon.percent = actual;
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }
-            }
-            MainMsg::ColorMode(mode) => {
-                if let Err(e) = display::set_color_mode(mode) {
-                    self.error = Some(e);
-                } else {
-                    self.refresh(ctx);
+                if self.page == "display" {
+                    self.refreshes.request(Probe::External, true, ctx);
                 }
             }
+            MainMsg::ColorMode(mode) => {
+                self.run_control(Probe::Panel, ctx, move || display::set_color_mode(mode));
+            }
             MainMsg::ToggleNativeWhite(on) => {
-                self.error = display::set_native_white(on).err();
-                self.refresh(ctx);
+                self.run_control(Probe::Panel, ctx, move || display::set_native_white(on));
             }
             MainMsg::ToggleAdaptiveBrightness(on) => {
                 if let Err(e) = crate::features::power_tuning::set_adaptive_brightness(on) {
@@ -308,28 +310,13 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleDrr(on) => {
-                if let Err(e) = display::set_drr_enabled(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_drr_enabled(on));
             }
             MainMsg::ShadowBoost(level) => {
-                if let Err(e) = display::set_shadow_boost(level) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_shadow_boost(level));
             }
             MainMsg::EyeCareMode(mode) => {
-                if let Err(e) = display::set_eye_care(mode) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_eye_care(mode));
             }
             MainMsg::PickIccProfile => {
                 let title = t("Choose color profile (.icc / .icm)");
@@ -360,15 +347,10 @@ impl MainWindow {
                 }
             }
             MainMsg::ToggleExternalOnly(on) => {
-                if let Err(e) = display::set_external_only(on) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Panel, ctx, move || display::set_external_only(on));
             }
             MainMsg::ShowBlackCurtain => {
-                display::show_black_curtain();
+                crate::reactor::controls::submit(display::show_black_curtain);
             }
             _ => unreachable!(),
         }
@@ -981,6 +963,7 @@ impl MainWindow {
 
         // Realtek APO Microphone pickup scenes
         if snd.mic_scene_supported {
+            use crate::features::audio::MicScene;
             let cur_scene = snd.mic_scene.as_deref();
             out.push(section_title(&t("Microphone scene (Realtek)")));
             out.push(grouped_card_with_dividers(
@@ -992,14 +975,14 @@ impl MainWindow {
                         )),
                         cur_scene == Some("Single"),
                         c,
-                        ctx.message(MainMsg::SetMicScene("Single")),
+                        ctx.message(MainMsg::SetMicScene(MicScene::Single)),
                     ),
                     choice_row(
                         &t("Group"),
                         Some(&t("360° pickup with uniform noise reduction for meetings.")),
                         cur_scene == Some("Group"),
                         c,
-                        ctx.message(MainMsg::SetMicScene("Group")),
+                        ctx.message(MainMsg::SetMicScene(MicScene::Group)),
                     ),
                     choice_row(
                         &t("Surroundings"),
@@ -1008,7 +991,7 @@ impl MainWindow {
                         )),
                         cur_scene == Some("Ambient"),
                         c,
-                        ctx.message(MainMsg::SetMicScene("Ambient")),
+                        ctx.message(MainMsg::SetMicScene(MicScene::Ambient)),
                     ),
                 ],
                 c,
@@ -1119,8 +1102,8 @@ impl MainWindow {
                         &mon.display_name,
                         Some(&t("Hardware brightness via DDC/CI.")),
                         &val_str,
-                        pct > 0,
-                        pct < 100,
+                        pct > 0 && !self.refreshes.writing(Probe::External),
+                        pct < 100 && !self.refreshes.writing(Probe::External),
                         c,
                         ctx.message(MainMsg::ExternalMonitorBrightness {
                             device_name: dn_dec,
@@ -1160,7 +1143,7 @@ impl MainWindow {
             out.push(grouped_card_with_dividers(ext_rows, c));
         }
 
-        if win32::is_hdr_active() {
+        if self.snap.hdr_active {
             out.push(grouped_card(vec![info_row(
                 Some("\u{E946}"),
                 &t("Color modes: turn off HDR to use"),

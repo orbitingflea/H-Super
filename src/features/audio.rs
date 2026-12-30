@@ -3,8 +3,6 @@ use crate::native::registry;
 use crate::ui::osd_window::{self, PopupIcon};
 use serde::Serialize;
 use std::ffi::c_void;
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
 use windows::core::{Interface, GUID, HRESULT, PCWSTR};
 use windows::Win32::Media::Audio::{
     eCapture, eConsole, eRender, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
@@ -596,68 +594,31 @@ fn candidate_capture_endpoints() -> Vec<String> {
     .unwrap_or_default()
 }
 
-pub fn is_mic_scene_supported() -> bool {
-    static CACHE: OnceLock<Mutex<(bool, Option<Instant>)>> = OnceLock::new();
-    let lock = CACHE.get_or_init(|| Mutex::new((false, None)));
-    {
-        let g = lock.lock().unwrap();
-        if g.0 {
-            return true;
-        }
-        if g.1.is_some_and(|at| at.elapsed().as_secs() < 5) {
-            return false;
-        }
-    }
+pub mod scenes;
 
-    let supported = (|| {
-        let clsid_key = format!(r"SOFTWARE\Classes\CLSID\{CLSID_RTK_AUD_SERVICE_TEXT}");
-        if registry::list_hklm_subkeys(&clsid_key).is_empty() {
-            return false;
-        }
-        let ids = candidate_capture_endpoints();
-        if ids.is_empty() {
-            return false;
-        }
-        with_com(|| {
-            let Some(client) = RtkClient::open() else {
-                return Ok(false);
-            };
-            Ok(ids
-                .iter()
-                .any(|id| client.supports_mic(id) && client.get_scene(id).is_some()))
-        })
-        .unwrap_or(false)
-    })();
-
-    if let Ok(mut g) = lock.lock() {
-        g.0 = supported;
-        g.1 = Some(Instant::now());
-    }
-    supported
-}
-
-pub fn read_mic_scene() -> Option<String> {
-    if !is_mic_scene_supported() {
+fn read_mic_scene() -> Option<MicScene> {
+    let clsid_key = format!(r"SOFTWARE\Classes\CLSID\{CLSID_RTK_AUD_SERVICE_TEXT}");
+    if registry::list_hklm_subkeys(&clsid_key).is_empty() {
         return None;
     }
     let ids = candidate_capture_endpoints();
+    if ids.is_empty() {
+        return None;
+    }
     with_com(|| {
         let Some(client) = RtkClient::open() else {
             return Ok(None);
         };
-        for id in &ids {
-            if let Some(s) = client.get_scene(id) {
-                return Ok(Some(s.as_str().to_string()));
-            }
-        }
-        Ok(None)
+        Ok(ids
+            .iter()
+            .filter(|id| client.supports_mic(id))
+            .find_map(|id| client.get_scene(id)))
     })
     .ok()
     .flatten()
 }
 
-pub fn set_mic_scene(mode: &str) -> Result<(), String> {
-    let target = MicScene::parse(mode)?;
+fn set_mic_scene(target: MicScene) -> Result<(), String> {
     let ids = candidate_capture_endpoints();
     if ids.is_empty() {
         return Err("No compatible Realtek capture endpoint found".into());
