@@ -31,12 +31,14 @@ fn decode(values: &Packed) -> Table {
 }
 
 // IGCL quantizes samples on write. Only the unconfirmed transition needs tolerance.
+const LUT_STEP: u16 = 128;
+
 fn matches_write(a: &Packed, b: &Packed) -> bool {
     a.len() == b.len()
         && a.iter()
             .flatten()
             .zip(b.iter().flatten())
-            .all(|(x, y)| x.abs_diff(*y) <= 65)
+            .all(|(x, y)| x.abs_diff(*y) <= LUT_STEP)
 }
 
 impl Receipt {
@@ -170,6 +172,14 @@ pub(super) fn restore(request: Request) -> Result<(), String> {
         transition(&pipe, pipe.current()?, Some(receipt), request)?;
     }
     Ok(())
+}
+
+#[test]
+fn white_endpoint_rounding_only_applies_to_write_confirmation() {
+    let white = vec![[u16::MAX; 3]];
+    assert!(matches_write(&white, &vec![[65407; 3]]));
+    assert!(!matches_write(&white, &vec![[65000; 3]]));
+    assert!(!matches_write(&white, &vec![]));
 }
 
 #[test]

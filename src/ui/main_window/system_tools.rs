@@ -194,28 +194,30 @@ impl MainWindow {
             MainMsg::OpenPath(path) => {
                 let _ = win32::open_shell_target(&path);
             }
-            MainMsg::ToggleTouchscreen(on) => self.run_control(Probe::System, ctx, move || {
-                privileged::run_action(
-                    "touchscreen-off",
-                    if !on { "true" } else { "false" },
-                    true,
-                )?;
-                osd_window::post_popup(
-                    if on {
-                        osd_window::PopupIcon::Touchpad
-                    } else {
-                        osd_window::PopupIcon::TouchpadOff
-                    },
-                    t(if on {
-                        "Touchscreen on"
-                    } else {
-                        "Touchscreen off"
-                    }),
-                    None,
-                    None,
-                );
-                Ok(())
-            }),
+            MainMsg::ToggleTouchscreen(on) => {
+                self.run_control(Probe::Touchscreen, ctx, move || {
+                    privileged::run_action(
+                        "touchscreen-off",
+                        if !on { "true" } else { "false" },
+                        true,
+                    )?;
+                    osd_window::post_popup(
+                        if on {
+                            osd_window::PopupIcon::Touchpad
+                        } else {
+                            osd_window::PopupIcon::TouchpadOff
+                        },
+                        t(if on {
+                            "Touchscreen on"
+                        } else {
+                            "Touchscreen off"
+                        }),
+                        None,
+                        None,
+                    );
+                    Ok(())
+                })
+            }
             MainMsg::ToggleCamera(on) => {
                 self.run_priv("camera-off", if !on { "true" } else { "false" }, ctx);
                 osd_window::post_popup(
@@ -330,13 +332,13 @@ impl MainWindow {
             }
             MainMsg::DisableAllBackground => self.replace_settings(ctx, || {
                 use crate::features::{app_profiles, keyboard_light, power_tuning};
-                power_tuning::presets::guard::set(None)?;
+                power_tuning::presets::disable_protection()?;
                 let result = clipboard::set_enabled(false).and(app_profiles::set_enabled(false));
                 schedule::set_enabled(false);
                 result
                     .and(keyboard_light::set_off_on_lock(false))
                     .and(keyboard_light::set_off_on_low_battery(false))
-                    .and(power_tuning::set_auto_saver(false, false, 0))
+                    .and(power_tuning::set_auto_saver(false, 0))
                     .and(display::set_auto_rate(false))?;
                 Ok(t(
                     "All background triggers disabled. Hardware settings stay manual.",
@@ -393,9 +395,8 @@ impl MainWindow {
                 );
             }
             MainMsg::ToggleQaxServices(on) => {
-                self.snap.qax_services_running = on;
                 self.run_priv_async(
-                    Probe::System,
+                    Probe::Qax,
                     "qianxin-services",
                     if on { "true" } else { "false" },
                     ctx,
@@ -1270,12 +1271,12 @@ impl MainWindow {
 
         // Device section (Touchscreen + Camera)
         let mut device_rows = Vec::new();
-        if s.touchscreen_supported {
+        if let Some(enabled) = s.touchscreen_enabled {
             device_rows.push(toggle_row(
                 None,
                 &t("Touchscreen"),
                 Some(&t("Turn the touchscreen on or off.")),
-                !s.touchscreen_off,
+                enabled,
                 true,
                 c,
                 ctx.callback(MainMsg::ToggleTouchscreen),
@@ -1532,16 +1533,41 @@ impl MainWindow {
                 ctx.callback(MainMsg::ToggleOemServices),
             ),
         ];
-        if s.qax_services_installed {
-            compat_rows.push(toggle_row(
-                None,
-                &t("QiAnXin antivirus services (QAXDefender)"),
-                Some(&t("Managed separately from PC Manager so you can stop or restore OEM antivirus services on their own.")),
-                s.qax_services_running,
-                true,
-                c,
-                ctx.callback(MainMsg::ToggleQaxServices),
-            ));
+        if let Some(status) = &s.qax {
+            let title = t("QiAnXin antivirus services (QAXDefender)");
+            let detail = format!(
+                "{} · {}",
+                t(status.startup_label()),
+                t(status.activity_label())
+            );
+            let ready = !self.refreshes.writing(Probe::Qax);
+            compat_rows.push(match (status.enabled(), status.needs_restore) {
+                (Some(true), Some(false)) | (Some(false), Some(true)) => toggle_row(
+                    None,
+                    &title,
+                    Some(&detail),
+                    status.enabled() == Some(true),
+                    ready,
+                    c,
+                    ctx.callback(MainMsg::ToggleQaxServices),
+                ),
+                (_, Some(true)) => button_row(
+                    &title,
+                    Some(&detail),
+                    &t("Restore"),
+                    ready,
+                    c,
+                    ctx.message(MainMsg::ToggleQaxServices(true)),
+                ),
+                (_, None) => info_row(
+                    None,
+                    &title,
+                    Some(&detail),
+                    Some(&t("Recovery settings unavailable")),
+                    c,
+                ),
+                _ => info_row(None, &title, Some(&detail), None, c),
+            });
         }
         out.push(section_title(&t("PC Manager compatibility")));
         out.push(grouped_card_with_dividers(compat_rows, c));
@@ -1721,8 +1747,8 @@ impl MainWindow {
         let s = &self.snap;
 
         let mut items: Vec<(&'static str, String, &'static str)> = Vec::new();
-        if s.power_tuning.ac_presets.is_some() {
-            items.push(("ac_presets", t("Power presets (AC only)"), "\u{E945}"));
+        if s.power_tuning.current.is_some_and(|p| p.supports_presets) {
+            items.push(("ac_presets", t("Power presets"), "\u{E945}"));
         }
         if s.sound.mic_scene_supported {
             items.push(("mic_scene", t("Mic noise reduction"), "\u{E720}"));
@@ -1749,7 +1775,7 @@ impl MainWindow {
         if s.touchpad.present {
             items.push(("touchpad", t("Touchpad"), "\u{E962}"));
         }
-        if s.touchscreen_supported {
+        if s.touchscreen_enabled.is_some() {
             items.push(("touchscreen", t("Touchscreen"), "\u{E7C9}"));
         }
         if s.sound.spatial_supported {

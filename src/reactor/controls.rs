@@ -1,4 +1,4 @@
-use crate::features::{cooling, devices, display, power_tuning, touchpad};
+use crate::features::{cooling, display, touchpad};
 use crate::hardware::privileged;
 use crate::i18n::t;
 use crate::maintenance::autostart;
@@ -81,10 +81,6 @@ pub fn tray_setting(key: &str) -> Result<(), String> {
         "shadow_off" => display::set_shadow_boost("off"),
         "shadow_soft" => display::set_shadow_boost("soft"),
         "shadow_strong" => display::set_shadow_boost("strong"),
-        "turbo_full" => power_tuning::set_turbo_mode("full"),
-        "turbo_gaming" => power_tuning::set_turbo_mode("gaming"),
-        "turbo_eff" => power_tuning::set_turbo_mode("efficient"),
-        "turbo_off" => power_tuning::set_turbo_mode("off"),
         "col_native" => display::set_color_mode("Native"),
         "col_srgb" => display::set_color_mode("sRGB"),
         "col_p3" => display::set_color_mode("DisplayP3"),
@@ -97,9 +93,6 @@ pub fn tray_setting(key: &str) -> Result<(), String> {
         "perf_smart" => privileged("performance-mode", "Smart"),
         "perf_perf" => privileged("performance-mode", "Performance"),
         "perf_hunter" => privileged("performance-mode", "Hunter"),
-        "win_eff" => power_tuning::presets::set_windows_mode("Efficiency"),
-        "win_bal" => power_tuning::presets::set_windows_mode("Balanced"),
-        "win_perf" => power_tuning::presets::set_windows_mode("Performance"),
         "gpu_hybrid" => switch_gpu("Hybrid"),
         "gpu_smart" => switch_gpu("Smart"),
         "gpu_integrated" => switch_gpu("Integrated"),
@@ -120,7 +113,8 @@ pub fn tray_setting(key: &str) -> Result<(), String> {
             Ok(())
         }
         "touch_toggle" => {
-            let off = devices::is_touchscreen_disabled().unwrap_or(false);
+            let off =
+                !crate::features::touchscreen::enabled().ok_or("Touchscreen device not found.")?;
             privileged("touchscreen-off", if off { "false" } else { "true" })
         }
         "tp_soft" => touchpad::set_vibration("Soft"),

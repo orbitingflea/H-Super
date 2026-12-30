@@ -24,11 +24,12 @@ impl Plan {
     }
 
     fn apply(&mut self, preset: Preset) -> Result<(), String> {
-        Snapshot::read(self)?.apply(self, preset, || Ok(()))
+        let before = Snapshot::read(self)?;
+        before.apply(self, &before.preset(preset)?, || Ok(()))
     }
 }
 
-impl AcPower for Plan {
+impl Power for Plan {
     fn check_plan(&self) -> Result<(), String> {
         if self.inactive {
             Err("another plan".into())
@@ -54,8 +55,11 @@ impl AcPower for Plan {
         self.commits += 1;
         self.check_plan()
     }
-    fn mode(&self) -> Result<GUID, String> {
-        Ok(self.mode)
+    fn mode(&self) -> Result<Option<Overlay>, String> {
+        Ok(Some(Overlay {
+            id: self.mode,
+            per_source: true,
+        }))
     }
     fn set_mode(&mut self, mode: GUID) -> Result<(), String> {
         if !self.reject_mode {
@@ -63,6 +67,62 @@ impl AcPower for Plan {
         }
         Ok(())
     }
+}
+
+#[test]
+fn battery_pcie_fix_releases_only_the_battery_preset_even_while_plugged_in() {
+    let change = Change::BatteryPcieSavings;
+    for source in [Source::Ac, Source::Battery] {
+        assert_eq!(change.destination(source), Source::Battery);
+        assert_eq!(Change::Sync.destination(source), source.other());
+        assert_eq!(Change::Select(Preset::Cpu).destination(source), source);
+    }
+    let mut battery = Plan::new();
+    battery.apply(Preset::Light).unwrap();
+    battery.writes.clear();
+    let before = Snapshot::read(&battery).unwrap();
+    let mut after = before.clone();
+    let mut policy = Policy::Protect(Preset::Light);
+    let next = after.edit(change).unwrap();
+    before
+        .apply(&mut battery, &after, || {
+            policy = next;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(policy, Policy::Custom);
+    assert_eq!(battery.writes, [ASPM]);
+    assert_eq!(after.value(ASPM), Some(2));
+    assert_eq!(after.value(PROCFREQMAX), Some(2800));
+    assert!(!after.current(Source::Battery, policy).protected);
+}
+
+#[test]
+fn paused_guard_does_not_claim_the_current_plan_or_hide_manual_controls() {
+    let mut snapshot = Snapshot::read(&Plan::new()).unwrap();
+    for mode in [
+        None,
+        Some(Overlay {
+            id: GUID::zeroed(),
+            per_source: false,
+        }),
+    ] {
+        snapshot.mode = mode;
+        let state = snapshot.current(Source::Ac, Policy::Protect(Preset::Light));
+        assert!(!state.supports_presets);
+        assert_eq!(state.selected, None);
+        assert!(state.protected);
+        assert!(state.turbo.is_some());
+        assert!(snapshot.preset(Preset::Light).is_err());
+    }
+    snapshot.edit(Change::Windows("Performance")).unwrap();
+    assert_eq!(
+        snapshot.mode,
+        Some(Overlay {
+            id: PERFORMANCE,
+            per_source: false
+        })
+    );
 }
 
 #[test]
@@ -107,19 +167,31 @@ fn switches_all_presets_and_reads_back_only_exact_matches() {
 #[test]
 fn skips_only_absent_optional_settings() {
     let mut plan = Plan::new();
-    assert_eq!(probe(&plan).unwrap().selected, None);
+    assert_eq!(
+        Snapshot::read(&plan)
+            .unwrap()
+            .current(Source::Ac, Policy::Detect)
+            .selected,
+        None
+    );
     for key in [PROCFREQMAX1, PROCFREQMAX2, MIN_CORES1, INTEL_GRAPHICS_PLAN] {
         plan.values.remove(&key.to_u128());
     }
     plan.apply(Preset::Light).unwrap();
-    assert_eq!(probe(&plan).unwrap().selected, Some(Preset::Light));
+    assert_eq!(
+        Snapshot::read(&plan)
+            .unwrap()
+            .current(Source::Ac, Policy::Detect)
+            .selected,
+        Some(Preset::Light)
+    );
     assert_eq!(plan.writes.len(), 6);
     plan.writes.clear();
     plan.values.insert(PROCFREQMAX2.to_u128(), Err(5));
     assert!(plan.apply(Preset::Cpu).is_err());
     plan.values.remove(&PROCFREQMAX2.to_u128());
     plan.values.remove(&SWITCHABLE_GRAPHICS_SETTING.to_u128());
-    assert!(probe(&plan).is_none());
+    assert!(!Snapshot::read(&plan).unwrap().supports_presets());
     assert!(plan.apply(Preset::Cpu).is_err());
     assert!(plan.writes.is_empty());
 }
@@ -142,25 +214,26 @@ fn restores_asymmetric_settings_after_partial_write_or_ignored_mode_change() {
 }
 
 #[test]
-fn battery_auto_saver_keeps_the_ac_selection_but_defers_guard_writes() {
+fn custom_stays_selected_even_at_exact_preset_values() {
     let mut plan = Plan::new();
     plan.apply(Preset::Light).unwrap();
-    let mut coord = TurboCoordinator {
-        auto_saver_active: true,
-        auto_saver_disable_turbo: true,
-        ..Default::default()
-    };
-    let ac = TurboSide::uniform(3, 2800);
-    coord.ensure_baseline("balanced", ac, TurboSide::uniform(2, 0));
-    let (effective_ac, effective_dc) = coord.effective_for("balanced").unwrap();
-    assert_eq!(effective_ac, ac);
-    assert_eq!(effective_dc.boost, 0);
-    assert_eq!(probe(&plan).unwrap().selected, Some(Preset::Light));
-    plan.writes.clear();
-    plan.mode = PERFORMANCE;
-    assert!(!guard::restore(&mut plan, Preset::Light, coord.has_any_overlay()).unwrap());
-    assert_eq!(plan.mode, PERFORMANCE);
-    assert!(plan.writes.is_empty());
+    let live = Snapshot::read(&plan).unwrap();
+    for source in [Source::Ac, Source::Battery] {
+        let custom = live.current(source, Policy::Custom);
+        assert_eq!(custom.selected, None);
+        assert!(!custom.protected);
+        assert_eq!(custom.turbo, Some("gaming"));
+        assert_eq!(
+            live.current(source, Policy::Detect).selected,
+            Some(Preset::Light)
+        );
+        let mut target = live.clone();
+        let policy = target.edit(Change::Select(Preset::Cpu)).unwrap();
+        let selected = target.current(source, policy);
+        assert_eq!(selected.selected, Some(Preset::Cpu));
+        assert!(selected.protected);
+        assert_ne!(source.key(), source.other().key());
+    }
 }
 
 #[test]
@@ -189,22 +262,73 @@ fn failed_guard_update_restores_the_previous_ac_preset() {
     plan.apply(Preset::Cpu).unwrap();
     let before = Snapshot::read(&plan).unwrap();
     assert!(before
-        .apply(&mut plan, Preset::Gpu, || Err("save failed".into()))
+        .apply(&mut plan, &before.preset(Preset::Gpu).unwrap(), || Err(
+            "save failed".into()
+        ))
         .is_err());
     assert_eq!(Snapshot::read(&plan).unwrap(), before);
     for preset in Preset::ALL {
-        assert_eq!(guard::parse(preset.id()), Ok(Some(preset)));
+        assert_eq!(Policy::parse(preset.id()), Ok(Policy::Protect(preset)));
+    }
+}
+
+#[test]
+fn both_windows_mode_readers_normalize_balanced() {
+    for per_source in [false, true] {
+        assert_eq!(
+            Overlay::new(BALANCED, per_source),
+            Overlay::new(GUID::zeroed(), per_source)
+        );
+        assert_eq!(Overlay::new(PERFORMANCE, per_source).id, PERFORMANCE);
     }
 }
 
 #[test]
 #[ignore = "reads the local Windows 11 Balanced plan without writing it"]
-fn read_local_ac_plan() {
-    let power = Windows::open().unwrap();
-    let snapshot = Snapshot::read(&power).unwrap();
-    println!(
-        "{} AC settings, mode {:?}",
-        snapshot.values.len(),
-        snapshot.mode
+fn read_local_source_plans() {
+    for source in [Source::Ac, Source::Battery] {
+        let snapshot = Snapshot::read(&Windows::open(BALANCED, source)).unwrap();
+        assert_eq!(
+            Windows::legacy_mode(source).map(|m| m.id),
+            snapshot.mode.map(|m| m.id)
+        );
+        println!(
+            "{:?}",
+            snapshot.current(source, Policy::load(source).unwrap())
+        );
+        assert!(snapshot.supports_presets());
+    }
+}
+
+#[test]
+fn sync_copies_raw_values_and_rolls_back_destination_on_a_source_change() {
+    let mut ac = Plan::new();
+    ac.apply(Preset::Light).unwrap();
+    ac.values.insert(PROCFREQMAX1.to_u128(), Ok(2500));
+    let mut dc = Plan::new();
+    dc.apply(Preset::Saver).unwrap();
+    let source = Snapshot::read(&ac).unwrap();
+    let before = Snapshot::read(&dc).unwrap();
+    let mut custom = source.clone();
+    assert_eq!(
+        custom.edit(Change::Graphics("balanced")),
+        Ok(Policy::Custom)
     );
+    assert_eq!(
+        custom.edit(Change::Windows("Efficiency")),
+        Ok(Policy::Custom)
+    );
+    assert!(before
+        .apply(&mut dc, &custom, || Err("unplugged".into()))
+        .is_err());
+    assert_eq!(Snapshot::read(&dc).unwrap(), before);
+    before.apply(&mut dc, &custom, || Ok(())).unwrap();
+    assert_eq!(Snapshot::read(&dc).unwrap(), custom);
+    assert_eq!(custom.value(PROCFREQMAX1), Some(2500));
+    assert_eq!(custom.value(PROCFREQMAX), Some(2800));
+    assert_eq!(Snapshot::read(&ac).unwrap(), source);
+    custom.edit(Change::Turbo("off")).unwrap();
+    for key in [PERFBOOSTMODE, PROCFREQMAX, PROCFREQMAX1, PROCFREQMAX2] {
+        assert_eq!(custom.value(key), Some(0));
+    }
 }

@@ -218,13 +218,19 @@ impl MainWindow {
             "AdobeRGB" => "Adobe RGB".to_string(),
             _ => t("Native"),
         };
-        let perf_val = match s.performance.honor_mode.as_str() {
-            "Performance" => t("Performance§honor"),
-            "Hunter" => t("Hunter"),
-            _ => t("Balanced§honor"),
-        };
-        let fn_is_media = s.hotkeys.fn_mode.as_deref() == Some("Media");
-        let fn_val = if fn_is_media {
+        let perf_val = s
+            .power_tuning
+            .current
+            .map(|p| {
+                t(crate::features::power_tuning::presets::Preset::label(
+                    p.selected,
+                ))
+            })
+            .unwrap_or_else(|| "—".into());
+        let fn_is_media = s.keyboard.fn_mode.as_deref() == Some("Media");
+        let fn_val = if s.keyboard.fn_mode.is_none() {
+            "—".into()
+        } else if fn_is_media {
             t("Media keys")
         } else {
             short_name(&t("Standard F-keys (F5 = reload)"))
@@ -350,8 +356,7 @@ impl MainWindow {
             ));
         }
 
-        if s.touchscreen_supported {
-            let is_on = !s.touchscreen_off;
+        if let Some(is_on) = s.touchscreen_enabled {
             tiles_data.push((
                 "\u{E7C9}",
                 t("Touchscreen"),

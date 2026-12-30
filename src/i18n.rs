@@ -79,6 +79,20 @@ mod tests {
     }
 
     #[test]
+    fn custom_power_mode_is_not_a_custom_program() {
+        let key = crate::features::power_tuning::presets::Preset::label(None);
+        assert_eq!(strip_context(key), "Custom");
+        assert_eq!(
+            parse_table(include_str!("../assets/i18n/zh.json"))[key],
+            "自定义"
+        );
+        assert_eq!(
+            parse_table(include_str!("../assets/i18n/ru.json"))[key],
+            "Вручную"
+        );
+    }
+
+    #[test]
     fn formats_positional_and_csharp_specifiers() {
         assert_eq!(tf("Path {0} ok", &["C:\\test"]), "Path C:\\test ok");
         assert_eq!(tf("Power {0:0.0} units", &["12.5"]), "Power 12.5 units");

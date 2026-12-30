@@ -39,8 +39,8 @@ HONOR and HUAWEI PC Manager wrap a handful of useful hardware switches in multip
 - Hardware EC charge limit presets: **Home** (40–70%), **Office** (70–90%), **Travel** (95–100%), or **Off** (0–100%), plus **Charge Turbo** (`0x06 0x34/0x33`) on supported models.
 - **Charge to 100% once** for a trip: automatically restores your chosen charge limit once full or unplugged.
 - Live battery wattage, wear/health vs design capacity, cycle count, charge ETA to the active limit, charger wattage detection, and one-click native Windows battery report.
-- Performance modes: **Balanced**, **Performance**, and **Hunter** (automatically hidden on models without dGPU/Hunter support), **CPU Turbo Boost** (*Full / Gaming ≤ 3.6 GHz / Efficient / Off*), **iGPU power mode** (Intel/AMD), and **BIOS Power Unlock** (`0x04 0x0F`).
-- **Sleep protection (`S0 → S4` hibernate on battery)**, **Windows Battery Saver threshold**, **Extended Battery Auto-Saver** (auto Turbo off + screen dimming on battery), and **App Auto-Profiles (`.exe`)**.
+- Power presets and protection for plugged-in and battery use, plus Custom for Windows power mode, CPU Turbo Boost and integrated graphics. Supported firmware modes are separate.
+- **Sleep protection (`S0 → S4` hibernate on battery)**, **Windows Battery Saver threshold**, **Extended Battery Auto-Saver** (screen dimming on battery), and **App Auto-Profiles (`.exe`)**.
 
 **Graphics & Cooling** *(on supported models)*
 - **GPU MUX** switching (Hybrid / Discrete) with reboot prompt, plus passive **dGPU sleep detection** (never wakes an idle NVIDIA GPU while polling telemetry).

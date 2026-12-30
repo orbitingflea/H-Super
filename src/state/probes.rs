@@ -23,6 +23,8 @@ pub enum Probe {
     Power,
     Graphics,
     System,
+    Qax,
+    Touchscreen,
     Charge,
     Lid,
 }
@@ -46,6 +48,8 @@ impl Probe {
             }
             Self::Controls => {
                 let controls = win32::is_elevated().then(sensors::ControlSample::read);
+                let fn_mode = crate::features::fn_lock::read_mode();
+                let idle_seconds = keyboard_light::get_idle_timeout();
                 let cooling = cooling::read_state();
                 let gpu_mux = devices::read_gpu_mux_status();
                 Box::new(move |s| {
@@ -54,6 +58,8 @@ impl Probe {
                     }
                     s.cooling = cooling;
                     s.gpu_mux = gpu_mux;
+                    s.keyboard.fn_mode = fn_mode;
+                    s.keyboard.idle_seconds = idle_seconds;
                     s.read_control_settings();
                 })
             }
@@ -116,22 +122,26 @@ impl Probe {
             Self::Power => {
                 let tuning = power_tuning::read_state();
                 let profiles = app_profiles::read_state();
-                let windows_mode = win32::get_power_overlay_mode().map(str::to_string);
                 Box::new(move |s| {
                     s.power_tuning = tuning;
                     s.app_profiles = profiles;
-                    s.performance.windows_mode = windows_mode;
                 })
             }
             Self::Graphics => {
                 let gpu = gpu_oc::read_state();
                 Box::new(move |s| s.gpu_oc = gpu)
             }
+            Self::Touchscreen => {
+                let enabled = crate::features::touchscreen::enabled();
+                Box::new(move |s| s.touchscreen_enabled = enabled)
+            }
+            Self::Qax => {
+                let status = installer::qax::read();
+                Box::new(move |s| s.qax = status)
+            }
             Self::System => {
                 let autostart = autostart::is_enabled();
                 let oem = installer::is_oem_services_active();
-                let qax_installed = installer::is_security_services_installed();
-                let qax_running = installer::is_security_services_running();
                 let compat = pc_manager_compat::read_state();
                 let mic_muted = devices::is_mic_muted();
                 let wifi = devices::is_wifi_enabled();
@@ -140,8 +150,6 @@ impl Probe {
                 Box::new(move |s| {
                     s.app.autostart = autostart;
                     s.oem_services_active = oem;
-                    s.qax_services_installed = qax_installed;
-                    s.qax_services_running = qax_running;
                     s.pc_manager_compat = compat;
                     s.mic_muted = mic_muted;
                     s.wifi_enabled = wifi;

@@ -239,9 +239,9 @@ fn collect_entries() -> Vec<TrayEntry> {
     let ka = keep_awake::snapshot();
     let kb_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Light.Current");
     let kb_idle = keyboard_light::get_idle_timeout();
-    let fn_cur = registry::read_hkcu_string(registry::H_SUPER_KEY, "Keys.FnMode");
+    let fn_cur = crate::features::fn_lock::read_mode();
     let perf_cur = performance_mode::current_stored_state();
-    let win_perf = win32::get_power_overlay_mode();
+    let current = crate::features::power_tuning::presets::current();
     let disp_state = display::read_state();
     let highest_hz = disp_state
         .info
@@ -257,33 +257,31 @@ fn collect_entries() -> Vec<TrayEntry> {
 
     // Group 1: Power, Battery, Cooling, Graphics
     let mut power_group: Vec<TrayEntry> = Vec::new();
-    shortcuts::append(&mut power_group, &mut more_items);
-    if is_item_visible("performance") {
-        let mut perf_items = vec![
-            item("perf_smart", t("Balanced§honor"), perf_cur == "Smart"),
-            item(
-                "perf_perf",
-                t("Performance§honor"),
-                perf_cur == "Performance",
-            ),
-        ];
+    shortcuts::append(current, &mut power_group, &mut more_items);
+    let custom = current.filter(|p| p.selected.is_none());
+    let mut perf_items = Vec::new();
+    if performance_mode::is_supported() {
+        perf_items.push(item("perf_smart", t("Balanced§honor"), perf_cur == "Smart"));
+        perf_items.push(item(
+            "perf_perf",
+            t("Performance§honor"),
+            perf_cur == "Performance",
+        ));
         if performance_mode::is_hunter_supported() {
             perf_items.push(item("perf_hunter", t("Hunter"), perf_cur == "Hunter"));
         }
-        perf_items.extend([
-            TrayEntry::Separator("sep_perf_win"),
-            item(
-                "win_eff",
-                t("Best power efficiency"),
-                win_perf == Some("Efficiency"),
-            ),
-            item("win_bal", t("Balanced"), win_perf == Some("Balanced")),
-            item(
-                "win_perf",
-                t("Best performance"),
-                win_perf == Some("Performance"),
-            ),
-        ]);
+    }
+    if let Some((source, mode)) = custom.and_then(|p| Some((p.source, p.windows?))) {
+        if !perf_items.is_empty() {
+            perf_items.push(TrayEntry::Separator("sep_perf_win"));
+        }
+        perf_items.extend(shortcuts::options(
+            source,
+            mode,
+            &crate::ui::power_choices::WINDOWS,
+        ));
+    }
+    if !perf_items.is_empty() && is_item_visible("performance") {
         push_placed(
             "performance",
             TrayEntry::Submenu {
@@ -296,23 +294,16 @@ fn collect_entries() -> Vec<TrayEntry> {
         );
     }
 
-    if is_item_visible("cpu_turbo") {
-        let turbo_cur = crate::features::power_tuning::read_turbo_mode();
+    if let Some((source, mode)) = custom
+        .filter(|_| is_item_visible("cpu_turbo"))
+        .and_then(|p| Some((p.source, p.turbo?)))
+    {
         push_placed(
             "cpu_turbo",
             TrayEntry::Submenu {
                 key: "sub_turbo",
                 label: t("CPU Turbo Boost"),
-                items: vec![
-                    item("turbo_full", t("Full"), turbo_cur == "full"),
-                    item(
-                        "turbo_gaming",
-                        t("Gaming (≤ 3.6 GHz)"),
-                        turbo_cur == "gaming",
-                    ),
-                    item("turbo_eff", t("Efficient"), turbo_cur == "efficient"),
-                    item("turbo_off", t("Off"), turbo_cur == "off"),
-                ],
+                items: shortcuts::options(source, mode, &crate::ui::power_choices::TURBO),
             },
             &mut power_group,
             &mut more_items,
@@ -505,11 +496,11 @@ fn collect_entries() -> Vec<TrayEntry> {
         }
         kb_items.extend([
             TrayEntry::Separator("sep_kb_idle"),
-            item("kb_idle_0", t("Stay on"), kb_idle == 0),
-            item("kb_idle_15", t("After 15 s"), kb_idle == 15),
-            item("kb_idle_30", t("After 30 s"), kb_idle == 30),
-            item("kb_idle_60", t("After 1 min"), kb_idle == 60),
-            item("kb_idle_300", t("After 5 min"), kb_idle == 300),
+            item("kb_idle_0", t("Stay on"), kb_idle == Some(0)),
+            item("kb_idle_15", t("After 15 s"), kb_idle == Some(15)),
+            item("kb_idle_30", t("After 30 s"), kb_idle == Some(30)),
+            item("kb_idle_60", t("After 1 min"), kb_idle == Some(60)),
+            item("kb_idle_300", t("After 5 min"), kb_idle == Some(300)),
         ]);
         push_placed(
             "keyboard",
@@ -533,7 +524,7 @@ fn collect_entries() -> Vec<TrayEntry> {
                     item(
                         "fn_std",
                         t("Standard F-keys (F5 = reload)"),
-                        fn_cur.as_deref() != Some("Media"),
+                        fn_cur.as_deref() == Some("Standard"),
                     ),
                     item(
                         "fn_media",
@@ -548,7 +539,7 @@ fn collect_entries() -> Vec<TrayEntry> {
     }
 
     if touchpad::is_present() && is_item_visible("touchpad") {
-        let vib = registry::read_hkcu_string(registry::H_SUPER_KEY, "Touchpad.Vibration");
+        let vib = touchpad::vibration();
         push_placed(
             "touchpad",
             TrayEntry::Submenu {
@@ -565,8 +556,9 @@ fn collect_entries() -> Vec<TrayEntry> {
         );
     }
 
-    if devices::is_touchscreen_supported() && is_item_visible("touchscreen") {
-        let on = !devices::is_touchscreen_disabled().unwrap_or(false);
+    if let Some(on) =
+        crate::features::touchscreen::enabled().filter(|_| is_item_visible("touchscreen"))
+    {
         push_placed(
             "touchscreen",
             item("touch_toggle", t("Touchscreen"), on),

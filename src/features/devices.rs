@@ -113,70 +113,6 @@ pub fn set_mic_led(muted: bool) -> Result<(), String> {
     Ok(())
 }
 
-pub fn is_touchscreen_supported() -> bool {
-    use std::sync::OnceLock;
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_DIGITIZER};
-    static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        // NID_INTEGRATED_TOUCH = 0x01
-        let flags = unsafe { GetSystemMetrics(SM_DIGITIZER) };
-        (flags & 0x01) != 0 || registry::read_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off").is_some()
-    })
-}
-
-pub fn is_touchscreen_disabled() -> Option<bool> {
-    registry::read_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off")
-}
-
-pub fn set_touchscreen_disabled(disabled: bool) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // Uses pnputil on known touch collection; full CfgMgr enumeration can match HIDClass touchscreen
-    let action = if disabled {
-        "/disable-device"
-    } else {
-        "/enable-device"
-    };
-    let out = std::process::Command::new("pnputil.exe")
-        .args(["/enum-devices", "/class", "HIDClass", "/connected"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("pnputil failed: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut ids = Vec::new();
-    let mut last_id: Option<String> = None;
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Instance ID:") {
-            last_id = Some(rest.trim().to_string());
-        } else if trimmed.to_ascii_lowercase().contains("touch screen") {
-            if let Some(id) = last_id.take() {
-                ids.push(id);
-            }
-        } else if let Some(ref id) = last_id {
-            if id.to_ascii_uppercase().starts_with(r"HID\FTSC1000&COL01") {
-                ids.push(id.clone());
-                last_id = None;
-            }
-        }
-    }
-    if ids.is_empty() {
-        return Err("Touchscreen device not found.".into());
-    }
-    for id in ids {
-        let res = std::process::Command::new("pnputil.exe")
-            .args([action, &id])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|e| format!("pnputil failed: {e}"))?;
-        if !res.status.success() {
-            return Err(String::from_utf8_lossy(&res.stdout).trim().to_string());
-        }
-    }
-    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Touchscreen.Off", Some(disabled));
-    Ok(())
-}
-
 pub use crate::features::gpu_mux::GpuMuxStatus;
 
 pub fn read_gpu_mux_status() -> GpuMuxStatus {
@@ -598,19 +534,6 @@ pub fn set_lid_power_on(enabled: bool) -> Result<(), String> {
     bios::run(bios::command(0x06, 0x1D, &[arg])).map_err(|e| e.to_string())?;
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Supported", Some(true));
     let _ = registry::write_hkcu_flag(H_SUPER_KEY, "LidPowerOn.Enabled", Some(enabled));
-    Ok(())
-}
-
-/// Returns stored BIOS Power Unlock (`0x04 0x0F`) state.
-pub fn is_power_unlock_enabled() -> bool {
-    registry::read_hkcu_flag(H_SUPER_KEY, "Power.Unlock").unwrap_or(false)
-}
-
-/// Sets BIOS Power Unlock (`0x04 0x0F`, arg `1` = enabled, `0` = disabled).
-pub fn set_power_unlock(enabled: bool) -> Result<(), String> {
-    let arg = if enabled { 1u8 } else { 0u8 };
-    bios::run(bios::command(0x04, 0x0F, &[arg])).map_err(|e| e.to_string())?;
-    let _ = registry::write_hkcu_flag(H_SUPER_KEY, "Power.Unlock", Some(enabled));
     Ok(())
 }
 

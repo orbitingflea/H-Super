@@ -1,7 +1,16 @@
 use super::*;
-use crate::features::power_tuning::presets::{self, Preset};
+use crate::features::power_tuning::presets;
 
 impl MainWindow {
+    fn scan_fans(&mut self, ctx: &ComponentContext<Self>) {
+        self.fan_diag_loading = true;
+        let done = ctx.completion();
+        std::thread::spawn(move || {
+            let rep = crate::features::fan_diagnostics::run_diagnostics();
+            let _ = done.complete(MainMsg::FanDiagnosticsDone(rep));
+        });
+    }
+
     fn dispatch_gpu_oc(&mut self, core: i32, mem: i32, ctx: &ComponentContext<Self>) {
         self.gpu_oc_in_flight = true;
         let arg = format!("{core},{mem}");
@@ -107,30 +116,8 @@ impl MainWindow {
                 self.snap.performance.honor_mode = val.to_string();
                 self.run_priv_async(Probe::Controls, "performance-mode", val, ctx);
             }
-            MainMsg::WinPowerMode(val) => {
-                self.run_control(Probe::Power, ctx, move || presets::set_windows_mode(val));
-            }
-            MainMsg::AcPreset(preset) => {
-                self.run_control(Probe::Power, ctx, move || presets::apply(preset));
-            }
-            MainMsg::TogglePresetGuard(on) => {
-                let selected = self.snap.power_tuning.ac_presets.and_then(|p| p.selected);
-                let target = if on { selected } else { None };
-                self.run_control(Probe::Power, ctx, move || presets::guard::set(target));
-            }
-            MainMsg::TogglePowerUnlock(on) => {
-                let val = if on { "true" } else { "false" };
-                self.run_priv("power-unlock", val, ctx);
-            }
-            MainMsg::IgpuMode(mode) => {
-                self.run_control(Probe::Power, ctx, move || {
-                    crate::features::power_tuning::set_igpu_mode(mode)
-                });
-            }
-            MainMsg::CpuTurboMode(mode) => {
-                self.run_control(Probe::Power, ctx, move || {
-                    crate::features::power_tuning::set_turbo_mode(mode)
-                });
+            MainMsg::PowerChange(source, change) => {
+                self.run_control(Probe::Power, ctx, move || presets::change(source, change));
             }
             MainMsg::SleepHibernateDc(secs) => {
                 if let Err(e) = crate::features::power_tuning::set_sleep_hibernate_dc_secs(secs) {
@@ -141,20 +128,15 @@ impl MainWindow {
                 }
             }
             MainMsg::BatterySaverThreshold(pct) => {
-                if let Err(e) = crate::features::power_tuning::set_battery_saver_threshold(pct) {
-                    self.error = Some(e);
-                } else {
-                    self.error = None;
-                    self.refresh(ctx);
-                }
+                self.run_control(Probe::Power, ctx, move || {
+                    crate::features::power_tuning::set_battery_saver_threshold(pct)
+                });
             }
             MainMsg::ToggleAutoSaver(on) => {
                 let pt = &self.snap.power_tuning;
-                if let Err(e) = crate::features::power_tuning::set_auto_saver(
-                    on,
-                    pt.auto_saver_disable_turbo,
-                    pt.auto_saver_dim_delta,
-                ) {
+                if let Err(e) =
+                    crate::features::power_tuning::set_auto_saver(on, pt.auto_saver_dim_delta)
+                {
                     self.error = Some(e);
                 } else {
                     self.snap.power_tuning.auto_saver_enabled = on;
@@ -162,27 +144,11 @@ impl MainWindow {
                     self.refresh(ctx);
                 }
             }
-            MainMsg::ToggleAutoSaverTurbo(on) => {
-                let pt = &self.snap.power_tuning;
-                if let Err(e) = crate::features::power_tuning::set_auto_saver(
-                    pt.auto_saver_enabled,
-                    on,
-                    pt.auto_saver_dim_delta,
-                ) {
-                    self.error = Some(e);
-                } else {
-                    self.snap.power_tuning.auto_saver_disable_turbo = on;
-                    self.error = None;
-                    self.refresh(ctx);
-                }
-            }
             MainMsg::AutoSaverDimDelta(delta) => {
                 let pt = &self.snap.power_tuning;
-                if let Err(e) = crate::features::power_tuning::set_auto_saver(
-                    pt.auto_saver_enabled,
-                    pt.auto_saver_disable_turbo,
-                    delta,
-                ) {
+                if let Err(e) =
+                    crate::features::power_tuning::set_auto_saver(pt.auto_saver_enabled, delta)
+                {
                     self.error = Some(e);
                 } else {
                     self.snap.power_tuning.auto_saver_dim_delta = delta;
@@ -209,12 +175,12 @@ impl MainWindow {
             MainMsg::AppProfilePicked(path) => {
                 if let Some(p) = path {
                     let highest_hz = self.snap.display.info.as_ref().map(|i| i.highest_hz);
-                    let perf = if self.snap.performance.hunter_supported {
-                        Some("Hunter".to_string())
-                    } else if self.snap.performance.honor_supported {
-                        Some("Performance".to_string())
-                    } else {
+                    let perf = if !self.snap.performance.honor_supported {
                         None
+                    } else if self.snap.performance.hunter_supported {
+                        Some("Hunter".to_string())
+                    } else {
+                        Some("Performance".to_string())
                     };
                     let rule = crate::features::app_profiles::AppProfileRule {
                         exe_name: p,
@@ -298,12 +264,9 @@ impl MainWindow {
             }
             MainMsg::RunFanDiagnostics => {
                 if !self.fan_diag_loading {
-                    self.fan_diag_loading = true;
-                    let done = ctx.completion();
-                    std::thread::spawn(move || {
-                        let rep = crate::features::fan_diagnostics::run_diagnostics();
-                        let _ = done.complete(MainMsg::FanDiagnosticsDone(rep));
-                    });
+                    self.error = None;
+                    self.info = None;
+                    self.scan_fans(ctx);
                 }
             }
             MainMsg::FanDiagnosticsDone(rep) => {
@@ -311,18 +274,27 @@ impl MainWindow {
                 self.fan_diag_report = Some(rep);
             }
             MainMsg::ApplyFanDiagFix(fix_id) => {
-                if let Err(e) = crate::features::fan_diagnostics::apply_fix(&fix_id) {
-                    self.error = Some(e);
-                } else {
+                if !self.fan_diag_loading {
+                    self.fan_diag_loading = true;
+                    self.refreshes.begin_write(Probe::Power);
+                    self.info = None;
                     self.error = None;
-                    self.info = Some(t("Fix applied."));
                     let done = ctx.completion();
-                    std::thread::spawn(move || {
-                        let rep = crate::features::fan_diagnostics::run_diagnostics();
-                        let _ = done.complete(MainMsg::FanDiagnosticsDone(rep));
+                    crate::reactor::controls::submit(move || {
+                        let result = crate::features::fan_diagnostics::apply_fix(&fix_id);
+                        let _ = done.complete(MainMsg::FanFixDone(result));
                     });
-                    self.refresh(ctx);
                 }
+            }
+            MainMsg::FanFixDone(result) => {
+                self.fan_diag_loading = false;
+                self.refreshes.end_write(Probe::Power);
+                self.error = result.err().map(|e| t(&e));
+                if self.error.is_none() {
+                    self.info = Some(t("Fix applied."));
+                    self.scan_fans(ctx);
+                }
+                self.refresh(ctx);
             }
             MainMsg::GpuMode(mode) => {
                 if self.gpu_switching || self.gpu_power_pending {
@@ -618,57 +590,17 @@ impl MainWindow {
             ),
         ];
 
-        let saver_thresh_rows = vec![
-            choice_row(
-                &t("Off"),
-                None,
-                pt.battery_saver_threshold == 0,
-                c,
-                ctx.message(MainMsg::BatterySaverThreshold(0)),
-            ),
-            choice_row(
-                "20%",
-                None,
-                pt.battery_saver_threshold == 20,
-                c,
-                ctx.message(MainMsg::BatterySaverThreshold(20)),
-            ),
-            choice_row(
-                "30%",
-                None,
-                pt.battery_saver_threshold == 30,
-                c,
-                ctx.message(MainMsg::BatterySaverThreshold(30)),
-            ),
-            choice_row(
-                &t("Always"),
-                None,
-                pt.battery_saver_threshold >= 100,
-                c,
-                ctx.message(MainMsg::BatterySaverThreshold(100)),
-            ),
-        ];
-
         let auto_saver_rows = vec![
             toggle_row(
                 None,
                 &t("Battery Auto-Saver"),
                 Some(&t(
-                    "Automatically reduces power draw on battery and restores settings on AC.",
+                    "Dim the screen on battery and restore brightness when plugged in.",
                 )),
                 pt.auto_saver_enabled,
                 true,
                 c,
                 ctx.callback(MainMsg::ToggleAutoSaver),
-            ),
-            toggle_row(
-                None,
-                &t("Disable CPU Turbo Boost on battery"),
-                None,
-                pt.auto_saver_disable_turbo,
-                pt.auto_saver_enabled,
-                c,
-                ctx.callback(MainMsg::ToggleAutoSaverTurbo),
             ),
             choice_row(
                 &t("No brightness reduction"),
@@ -705,8 +637,10 @@ impl MainWindow {
             grouped_card_with_dividers(charge_extras, c),
             section_title(&t("Sleep protection (S0 → S4 on battery)")),
             grouped_card_with_dividers(sleep_rows, c),
-            section_title(&t("Windows Battery Saver threshold")),
-            grouped_card_with_dividers(saver_thresh_rows, c),
+            grouped_card(vec![View::component::<saver_threshold::SaverThreshold>((
+                pt.battery_saver_threshold,
+                ctx.callback(MainMsg::BatterySaverThreshold),
+            ))]),
             section_title(&t("Battery Auto-Saver")),
             grouped_card_with_dividers(auto_saver_rows, c),
             section_title(&t("Battery")),
@@ -715,307 +649,6 @@ impl MainWindow {
         if self.battery_report_loading {
             out.push(ProgressBar::new().is_indeterminate(true).into());
         }
-        out
-    }
-
-    pub(super) fn render_power_mode(&self, ctx: &mut ViewContext<Self>, c: UiColors) -> Vec<View> {
-        let p = &self.snap.performance;
-        let mut out = Vec::new();
-        let pt = &self.snap.power_tuning;
-        if let Some(available) = pt.ac_presets {
-            let rows = Preset::ALL
-                .into_iter()
-                .map(|preset| {
-                    choice_row(
-                        &t(preset.label()),
-                        Some(&t(preset.description())),
-                        available.selected == Some(preset),
-                        c,
-                        ctx.message(MainMsg::AcPreset(preset)),
-                    )
-                })
-                .collect();
-            out.push(section_title(&t("Power presets (AC only)")));
-            out.push(grouped_card_with_dividers(rows, c));
-        }
-        if pt.ac_presets.is_some() || pt.guarded_preset.is_some() {
-            let label = match pt.guarded_preset {
-                Some(preset) => tf("Protect AC preset: {0}", &[&t(preset.label())]),
-                None => t("Protect AC preset"),
-            };
-            let detail = if pt.ac_presets.is_none() {
-                t("Protection paused. The Balanced plan and supported hardware are required.")
-            } else {
-                t("Restore external changes on AC. Manual adjustments in H-Super turn protection off.")
-            };
-            out.push(grouped_card(vec![toggle_row(
-                None,
-                &label,
-                Some(&detail),
-                pt.guarded_preset.is_some(),
-                pt.guarded_preset.is_some() || pt.ac_presets.is_some_and(|p| p.selected.is_some()),
-                c,
-                ctx.callback(MainMsg::TogglePresetGuard),
-            )]));
-        }
-        if p.honor_supported {
-            out.push(section_title(&t("Performance mode (Fn+P)")));
-            let mut perf_rows = vec![
-                choice_row(
-                    &t("Balanced§honor"),
-                    Some(&t("Default balanced laptop power mode.")),
-                    p.honor_mode == "Smart",
-                    c,
-                    ctx.message(MainMsg::PerfMode("Smart")),
-                ),
-                choice_row(
-                    &t("Performance§honor"),
-                    Some(&t(
-                        "Unlocks higher power limits on AC power (requires 20% battery).",
-                    )),
-                    p.honor_mode == "Performance",
-                    c,
-                    ctx.message(MainMsg::PerfMode("Performance")),
-                ),
-            ];
-            if p.hunter_supported {
-                perf_rows.push(choice_row(
-                    &t("Hunter"),
-                    Some(&t(
-                        "Maximum performance mode on models with 3 modes (Fn+P).",
-                    )),
-                    p.honor_mode == "Hunter",
-                    c,
-                    ctx.message(MainMsg::PerfMode("Hunter")),
-                ));
-            }
-            out.push(grouped_card_with_dividers(perf_rows, c));
-
-            let mode_block_reason = if !self.snap.power.plugged_in {
-                Some(if p.hunter_supported {
-                    t("Connect the charger to use Performance / Hunter mode.")
-                } else {
-                    t("Connect the charger to use Performance mode.")
-                })
-            } else if self.snap.power.percent.is_some_and(|pct| pct < 20) {
-                Some(if p.hunter_supported {
-                    t("Charge the battery above 20% to use Performance / Hunter mode.")
-                } else {
-                    t("Charge the battery above 20% to use Performance mode.")
-                })
-            } else if p.hunter_supported && self.snap.sensors.charger_watts.is_some_and(|w| w < 90)
-            {
-                Some(t(
-                    "Connect the original high-wattage charger to use Hunter mode.",
-                ))
-            } else {
-                None
-            };
-            if let Some(reason) = mode_block_reason {
-                let hdr = if p.hunter_supported {
-                    t("Why Hunter mode may be unavailable")
-                } else {
-                    t("Why Performance mode may be unavailable")
-                };
-                out.push(grouped_card(vec![info_row(
-                    Some("\u{E7BA}"),
-                    &hdr,
-                    Some(&reason),
-                    None,
-                    c,
-                )]));
-            }
-        }
-
-        if let Some(win_cur) = &p.windows_mode {
-            let hdr = if self.snap.power.plugged_in {
-                t("Windows power mode (on AC)")
-            } else {
-                t("Windows power mode (on battery)")
-            };
-            out.push(section_title(&hdr));
-            out.push(grouped_card_with_dividers(
-                vec![
-                    choice_row(
-                        &t("Best power efficiency"),
-                        Some(&t(
-                            "Longest battery life, quiet and cool; apps may feel slower.",
-                        )),
-                        win_cur == "Efficiency",
-                        c,
-                        ctx.message(MainMsg::WinPowerMode("Efficiency")),
-                    ),
-                    choice_row(
-                        &t("Balanced"),
-                        Some(&t(
-                            "Speed when needed, savings when not. Right for most of the time.",
-                        )),
-                        win_cur == "Balanced",
-                        c,
-                        ctx.message(MainMsg::WinPowerMode("Balanced")),
-                    ),
-                    choice_row(
-                        &t("Best performance"),
-                        Some(&t(
-                            "Full speed for heavy work and games; uses more power and gets warmer.",
-                        )),
-                        win_cur == "Performance",
-                        c,
-                        ctx.message(MainMsg::WinPowerMode("Performance")),
-                    ),
-                ],
-                c,
-            ));
-            let power_tip = t("Fn+P controls hardware power limits and fan curves in BIOS. The Windows mode adjusts how aggressively the OS boosts the CPU — stored separately for AC and battery.");
-            out.push(grouped_card(vec![info_row(
-                Some("\u{E82F}"),
-                &power_tip,
-                None,
-                None,
-                c,
-            )]));
-        }
-
-        // CPU Turbo Boost (powrprof.dll)
-        let cur_turbo = self.snap.power_tuning.turbo_mode.as_str();
-        out.push(section_title(&t("CPU Turbo Boost")));
-        out.push(grouped_card_with_dividers(
-            vec![
-                choice_row(
-                    &t("Full"),
-                    Some(&t("Unrestricted CPU boost clocks for maximum single-core speed.")),
-                    cur_turbo == "full",
-                    c,
-                    ctx.message(MainMsg::CpuTurboMode("full")),
-                ),
-                choice_row(
-                    &t("Gaming (≤ 3.6 GHz)"),
-                    Some(&t("Caps peak CPU frequency to cut heat and fan noise without hurting game smoothness.")),
-                    cur_turbo == "gaming",
-                    c,
-                    ctx.message(MainMsg::CpuTurboMode("gaming")),
-                ),
-                choice_row(
-                    &t("Efficient"),
-                    Some(&t("Boosts only when needed for cooler, quieter everyday use.")),
-                    cur_turbo == "efficient",
-                    c,
-                    ctx.message(MainMsg::CpuTurboMode("efficient")),
-                ),
-                choice_row(
-                    &t("Off"),
-                    Some(&t("Disables CPU Turbo Boost for lowest temperatures and longest battery life.")),
-                    cur_turbo == "off",
-                    c,
-                    ctx.message(MainMsg::CpuTurboMode("off")),
-                ),
-            ],
-            c,
-        ));
-
-        // Integrated GPU (iGPU) power mode & BIOS Power Unlock
-        let cur_igpu = self.snap.power_tuning.igpu_mode.as_str();
-        out.push(section_title(&t("Integrated GPU (iGPU) power")));
-        out.push(grouped_card_with_dividers(
-            vec![
-                choice_row(
-                    &t("Max battery"),
-                    Some(&t(
-                        "Keeps Intel/AMD integrated graphics in power-saving mode.",
-                    )),
-                    cur_igpu == "battery",
-                    c,
-                    ctx.message(MainMsg::IgpuMode("battery")),
-                ),
-                choice_row(
-                    &t("Balanced"),
-                    None,
-                    cur_igpu == "balanced",
-                    c,
-                    ctx.message(MainMsg::IgpuMode("balanced")),
-                ),
-                choice_row(
-                    &t("Max performance"),
-                    Some(&t(
-                        "Prioritizes iGPU clocks for smoother UI and light gaming.",
-                    )),
-                    cur_igpu == "performance",
-                    c,
-                    ctx.message(MainMsg::IgpuMode("performance")),
-                ),
-            ],
-            c,
-        ));
-        if self.snap.bios_wmi_available {
-            out.push(grouped_card(vec![toggle_row(
-                Some("\u{E945}"),
-                &t("BIOS Power Unlock"),
-                Some(&t(
-                    "Unlocks extended BIOS power limits (0x04 0x0F) on supported models.",
-                )),
-                self.snap.power_unlock_enabled,
-                true,
-                c,
-                ctx.callback(MainMsg::TogglePowerUnlock),
-            )]));
-        }
-
-        // App Auto-Profiles (.exe)
-        let ap = &self.snap.app_profiles;
-        let mut ap_rows = vec![toggle_row(
-            Some("\u{E7FC}"),
-            &t("App auto-profiles (.exe)"),
-            Some(&t("Automatically switches power mode, Turbo Boost and refresh rate when a chosen game or app is focused.")),
-            ap.enabled,
-            true,
-            c,
-            ctx.callback(MainMsg::ToggleAppProfiles),
-        )];
-        if let Some(ref active) = ap.active_exe {
-            ap_rows.push(info_row(
-                Some("\u{E768}"),
-                &t("Active profile"),
-                None,
-                Some(active),
-                c,
-            ));
-        }
-        for rule in &ap.rules {
-            let mut desc_parts = Vec::new();
-            if let Some(ref pm) = rule.performance_mode {
-                desc_parts.push(pm.clone());
-            }
-            if let Some(ref tb) = rule.turbo_mode {
-                desc_parts.push(format!("Turbo: {tb}"));
-            }
-            if let Some(hz) = rule.refresh_hz {
-                desc_parts.push(format!("{hz} Hz"));
-            }
-            let desc = desc_parts.join(" · ");
-            ap_rows.push(action_row(
-                Some("\u{E74D}"),
-                &rule.exe_name,
-                if desc.is_empty() {
-                    None
-                } else {
-                    Some(desc.as_str())
-                },
-                Some(&t("Remove")),
-                c,
-                ctx.message(MainMsg::RemoveAppProfile(rule.exe_name.clone())),
-            ));
-        }
-        ap_rows.push(action_row(
-            Some("\u{E710}"),
-            &t("Add game or app (.exe)"),
-            Some(&t("Applies Gaming Turbo, high performance and max refresh rate while the app is active.")),
-            None,
-            c,
-            ctx.message(MainMsg::AddAppProfile),
-        ));
-        out.push(section_title(&t("App auto-profiles")));
-        out.push(grouped_card_with_dividers(ap_rows, c));
-
         out
     }
 

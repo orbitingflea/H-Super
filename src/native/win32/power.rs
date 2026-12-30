@@ -6,9 +6,6 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW,
     FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-use windows::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
-};
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, ProcessorInformation, SetThreadExecutionState,
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, PROCESSOR_POWER_INFORMATION,
@@ -383,59 +380,6 @@ fn format_storage_bytes(total_bytes: u64) -> Option<String> {
     } else {
         Some(format!("{} GB", gb.round() as u32))
     }
-}
-
-// ---- Windows Power Overlay (PowrProf) ----
-
-const GUID_EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
-const GUID_BALANCED_PLAN: GUID = GUID::from_u128(0x381b4222_f694_41f0_9685_ff5bb260df2e);
-const GUID_PERFORMANCE: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
-
-pub fn get_power_overlay_mode() -> Option<&'static str> {
-    type FnGetOverlay = unsafe extern "system" fn(*mut GUID) -> u32;
-    let wlib = to_wide("powrprof.dll");
-    let hmod = unsafe { LoadLibraryExW(PCWSTR(wlib.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        .ok()?;
-    let ptr = unsafe { GetProcAddress(hmod, windows::core::s!("PowerGetEffectiveOverlayScheme")) }?;
-    let func: FnGetOverlay = unsafe { std::mem::transmute(ptr) };
-    let mut guid = GUID::zeroed();
-    if unsafe { func(&mut guid) } != 0 {
-        return None;
-    }
-    if guid == GUID_EFFICIENCY {
-        Some("Efficiency")
-    } else if guid == GUID::zeroed() || guid == GUID_BALANCED_PLAN {
-        Some("Balanced")
-    } else if guid == GUID_PERFORMANCE {
-        Some("Performance")
-    } else {
-        None
-    }
-}
-
-pub fn set_power_overlay_mode(mode: &str) -> Result<(), String> {
-    use windows::Win32::System::Power::PowerSetActiveScheme;
-    type FnSetOverlay = unsafe extern "system" fn(*const GUID) -> u32;
-    let wlib = to_wide("powrprof.dll");
-    let hmod = unsafe { LoadLibraryExW(PCWSTR(wlib.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
-        .map_err(|e| format!("powrprof.dll load failed: {e}"))?;
-    let ptr = unsafe { GetProcAddress(hmod, windows::core::s!("PowerSetActiveOverlayScheme")) }
-        .ok_or_else(|| "PowerSetActiveOverlayScheme not found".to_string())?;
-    let func: FnSetOverlay = unsafe { std::mem::transmute(ptr) };
-    // Windows 11 power overlays (Efficiency / Balanced / Performance) only take effect when
-    // the base power plan is the standard Balanced plan; OEM plans like "HONOR Performance"
-    // cause PowerSetActiveOverlayScheme to be ignored. Switch base plan to Balanced first.
-    let _ = unsafe { PowerSetActiveScheme(None, Some(&GUID_BALANCED_PLAN)) };
-    let guid = match mode.to_ascii_lowercase().as_str() {
-        "efficiency" => GUID_EFFICIENCY,
-        "performance" => GUID_PERFORMANCE,
-        _ => GUID::zeroed(),
-    };
-    let rc = unsafe { func(&guid) };
-    if rc != 0 {
-        return Err(format!("PowerSetActiveOverlayScheme failed (code {rc})"));
-    }
-    Ok(())
 }
 
 pub type PowerState = SystemBatteryStatus;

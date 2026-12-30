@@ -14,7 +14,9 @@ use windows::Win32::System::Power::{
 };
 
 // Standard Windows PowerCFG subgroup & setting GUIDs
-const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+pub(super) const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+pub(super) const PCI: GUID = GUID::from_u128(0x501a4d13_42af_4429_9fd1_a8218c268e20);
+pub(super) const ASPM: GUID = GUID::from_u128(0xee12f906_d277_404b_b6da_e5fa1a576df5);
 const PERFBOOSTMODE: GUID = GUID::from_u128(0xbe337238_0d82_4146_a960_4f3749d470c7);
 const PROCFREQMAX: GUID = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e100);
 const PROCFREQMAX1: GUID = GUID::from_u128(0x75b0ae3f_bce0_45a7_8c89_c9611c25e101);
@@ -44,21 +46,14 @@ pub const GAMING_FREQ_CAP_MHZ: u32 = 3600;
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerTuningState {
-    pub ac_presets: Option<presets::Available>,
-    pub guarded_preset: Option<presets::Preset>,
-    /// "full" | "gaming" | "efficient" | "off"
-    pub turbo_mode: String,
-    /// "battery" | "balanced" | "performance"
-    pub igpu_mode: String,
+    pub current: Option<presets::Current>,
     /// Windows Adaptive Brightness (ALS)
     pub adaptive_brightness: bool,
     /// Battery hibernate-after-sleep timeout in seconds: 0 (Off), 1800 (30m), 3600 (1h), 7200 (2h)
     pub sleep_hibernate_dc_secs: u32,
-    /// Windows Battery Saver threshold percent: 0 (Off), 20, 30, 100 (Always)
-    pub battery_saver_threshold: u32,
+    pub battery_saver_threshold: Option<u32>,
     /// Extended Battery Auto-Saver settings
     pub auto_saver_enabled: bool,
-    pub auto_saver_disable_turbo: bool,
     pub auto_saver_dim_delta: u32,
 }
 
@@ -96,7 +91,7 @@ fn active_scheme() -> Option<GUID> {
     }
 }
 
-fn read_power_value(subgroup: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
+pub(super) fn read_power_value(subgroup: &GUID, setting: &GUID, dc: bool) -> Option<u32> {
     read_scheme_value(&active_scheme()?, subgroup, setting, dc)
 }
 
@@ -230,15 +225,15 @@ fn write_scheme_setting_code(
     }
 }
 
-fn write_power_value_for_scheme(
-    scheme: &GUID,
-    is_active: bool,
+pub(super) fn write_power_value(
     subgroup: &GUID,
     setting: &GUID,
     ac: bool,
     dc: bool,
     value: u32,
 ) -> Result<(), String> {
+    let scheme = active_scheme().ok_or("Could not read active power scheme")?;
+    let scheme = &scheme;
     let mut err = 0u32;
     if ac {
         if let Err(e) = write_scheme_setting_code(scheme, subgroup, setting, false, value) {
@@ -253,21 +248,7 @@ fn write_power_value_for_scheme(
     if err != 0 {
         return Err(format!("PowerWriteValueIndex failed: {err}"));
     }
-    if is_active {
-        commit_if_active(scheme)?;
-    }
-    Ok(())
-}
-
-fn write_power_value(
-    subgroup: &GUID,
-    setting: &GUID,
-    ac: bool,
-    dc: bool,
-    value: u32,
-) -> Result<(), String> {
-    let scheme = active_scheme().ok_or("Could not read active power scheme")?;
-    write_power_value_for_scheme(&scheme, true, subgroup, setting, ac, dc, value)
+    commit_if_active(scheme)
 }
 
 fn guid_to_hex(g: &GUID) -> String {
@@ -401,14 +382,6 @@ fn apply_turbo_sides_for_scheme(
         commit_if_active(&scheme)?;
     }
     Ok(())
-}
-
-pub fn apply_turbo_raw_for_scheme(
-    scheme_hex: &str,
-    ac: Option<(u32, u32)>,
-    dc: Option<(u32, u32)>,
-) -> Result<(), String> {
-    apply_turbo_sides_for_scheme(scheme_hex, ac.map(TurboSide::from), dc.map(TurboSide::from))
 }
 
 fn assemble_turbo_side(
@@ -595,37 +568,18 @@ pub(crate) struct TurboCoordinator {
     /// Original user `(ac, dc)` Turbo settings keyed by power scheme GUID hex string.
     pub baselines: BTreeMap<String, TurboAcDc>,
     pub app_profile_override: Option<TurboPair>,
-    pub auto_saver_active: bool,
-    pub auto_saver_disable_turbo: bool,
 }
 
 impl TurboCoordinator {
-    /// Captures live AC/DC settings into `baselines` only if this scheme does not already have one.
-    pub fn ensure_baseline(&mut self, scheme: &str, live_ac: TurboSide, live_dc: TurboSide) {
-        self.baselines
-            .entry(scheme.to_string())
-            .or_insert((live_ac, live_dc));
-    }
-
     pub fn effective_for(&self, scheme: &str) -> Option<TurboAcDc> {
         let &(base_ac, base_dc) = self.baselines.get(scheme)?;
-        let ac = self
-            .app_profile_override
-            .map(|(b, f)| base_ac.with_override(b, f))
-            .unwrap_or(base_ac);
-        let dc = if let Some((b, f)) = self.app_profile_override {
-            base_dc.with_override(b, f)
-        } else if self.auto_saver_active && self.auto_saver_disable_turbo {
-            base_dc.with_override(0, 0)
-        } else {
-            base_dc
-        };
-        Some((ac, dc))
-    }
-
-    pub fn has_any_overlay(&self) -> bool {
-        self.app_profile_override.is_some()
-            || (self.auto_saver_active && self.auto_saver_disable_turbo)
+        Some(match self.app_profile_override {
+            Some((boost, cap)) => (
+                base_ac.with_override(boost, cap),
+                base_dc.with_override(boost, cap),
+            ),
+            None => (base_ac, base_dc),
+        })
     }
 
     /// Applies effective Turbo settings to `active_scheme` when any overlay is active,
@@ -643,11 +597,11 @@ impl TurboCoordinator {
         FSave: FnMut(&BTreeMap<String, TurboAcDc>) -> Result<(), String>,
         FApply: FnMut(&str, TurboSide, TurboSide) -> Result<(), String>,
     {
-        if self.has_any_overlay() && active_scheme.is_none() {
+        if self.app_profile_override.is_some() && active_scheme.is_none() {
             return Err("Cannot apply Turbo without an active power scheme".into());
         }
         let mut first_err: Option<String> = None;
-        if self.has_any_overlay() {
+        if self.app_profile_override.is_some() {
             if let Some(active) = active_scheme {
                 if !self.baselines.contains_key(active) {
                     let Some((lac, ldc)) = live_active else {
@@ -792,8 +746,6 @@ fn load_turbo_coordinator(active: &str) -> Result<(TurboCoordinator, bool), Stri
     let coord = TurboCoordinator {
         baselines,
         app_profile_override: app_ov,
-        auto_saver_active: saver_flag("Power.AutoSaverActive", false)?,
-        auto_saver_disable_turbo: saver_flag("Power.AutoSaverDisableTurbo", true)?,
     };
     Ok((coord, migrated_legacy))
 }
@@ -817,7 +769,7 @@ fn clear_legacy_turbo_keys() {
 
 fn reconcile_turbo_for_scheme(active: &str) -> Result<(), String> {
     let (mut coord, migrated_legacy) = load_turbo_coordinator(active)?;
-    let live = if coord.has_any_overlay() && !coord.baselines.contains_key(active) {
+    let live = if coord.app_profile_override.is_some() && !coord.baselines.contains_key(active) {
         read_turbo_for_scheme(active)
     } else {
         None
@@ -836,7 +788,7 @@ fn reconcile_turbo_for_scheme(active: &str) -> Result<(), String> {
             apply_turbo_sides_for_scheme(scheme_id, Some(ac), Some(dc))
         },
     )?;
-    if !coord.has_any_overlay()
+    if coord.app_profile_override.is_none()
         && coord.baselines.is_empty()
         && registry::try_read_hkcu_string(H_SUPER_KEY, "Power.AutoSaverPrevTurbo")?.is_some()
     {
@@ -936,7 +888,7 @@ where
 }
 
 /// Applies or clears an App Profile's temporary Turbo override without clobbering
-/// the user's persistent AC/DC baselines across power schemes or Battery Auto-Saver state.
+/// the user's persistent AC/DC baselines across power schemes.
 /// Fails closed if the baseline cannot be persisted to the registry, and immediately
 /// attempts rollback + schedules a same-scheme retry if a write partially fails.
 pub fn set_app_profile_turbo_override(override_pair: Option<(u32, u32)>) -> Result<(), String> {
@@ -964,38 +916,7 @@ pub fn set_app_profile_turbo_override(override_pair: Option<(u32, u32)>) -> Resu
 }
 
 pub fn set_turbo_mode(mode: &str) -> Result<(), String> {
-    let (boost, freq) = encode_turbo_mode(mode)?;
-    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dc = !win32::get_power_state().plugged_in;
-    let scheme = require_scheme()?;
-    let (mut coord, migrated_legacy) = load_turbo_coordinator(&scheme)?;
-    if coord.has_any_overlay() || coord.baselines.contains_key(&scheme) {
-        if !coord.baselines.contains_key(&scheme) {
-            let (ac, dc) = read_turbo_for_scheme(&scheme).ok_or("Cannot read Turbo baseline")?;
-            coord.ensure_baseline(&scheme, ac, dc);
-        }
-        if let Some(entry) = coord.baselines.get_mut(&scheme) {
-            if dc {
-                entry.1 = TurboSide::uniform(boost, freq);
-            } else {
-                entry.0 = TurboSide::uniform(boost, freq);
-            }
-        }
-        check_scheme(&scheme, active_scheme_guid().as_deref())?;
-        save_turbo_baselines_map(&coord.baselines)?;
-        if migrated_legacy {
-            clear_legacy_turbo_keys();
-        }
-    }
-    check_scheme(&scheme, active_scheme_guid().as_deref())?;
-    let pair = (boost, freq);
-    apply_turbo_raw_for_scheme(&scheme, (!dc).then_some(pair), dc.then_some(pair))?;
-    if !dc && scheme == guid_to_hex(&presets::BALANCED) {
-        presets::guard::manual_ac_change()?;
-    }
-    let canonical = decode_turbo_mode(boost, freq);
-    let _ = registry::write_hkcu_string(H_SUPER_KEY, "Power.TurboMode", Some(canonical));
-    Ok(())
+    presets::change(presets::Source::current()?, presets::Change::Turbo(mode))
 }
 
 pub(crate) fn parse_saved_turbo_raw(raw: &str) -> Option<(u32, u32)> {
@@ -1021,10 +942,6 @@ pub fn set_sleep_hibernate_dc_secs(secs: u32) -> Result<(), String> {
     write_power_value(&SUB_SLEEP, &HIBERNATEIDLE, false, true, clamped)?;
     let _ = registry::write_hkcu_dword(H_SUPER_KEY, "Power.SleepHibernateDcSecs", Some(clamped));
     Ok(())
-}
-
-pub fn read_battery_saver_threshold() -> u32 {
-    read_power_value(&SUB_ENERGYSAVER, &ESBATTTHRESHOLD, true).unwrap_or(20)
 }
 
 pub fn set_battery_saver_threshold(percent: u32) -> Result<(), String> {
@@ -1061,46 +978,6 @@ pub fn encode_igpu_mode(mode: &str) -> Result<(u32, u32), String> {
     }
 }
 
-pub fn read_igpu_mode() -> String {
-    let dc = !win32::get_power_state().plugged_in;
-    let intel = read_power_value(&SUB_INTEL_GRAPHICS, &INTEL_GRAPHICS_PLAN, dc);
-    let amd = read_power_value(&SUB_SWITCHABLE_GRAPHICS, &SWITCHABLE_GRAPHICS_SETTING, dc);
-    decode_igpu_mode(intel, amd).to_string()
-}
-
-pub fn set_igpu_mode(mode: &str) -> Result<(), String> {
-    let (intel_v, amd_v) = encode_igpu_mode(mode)?;
-    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let scheme = active_scheme().ok_or("Could not read active power scheme")?;
-    let r_intel = write_power_value_for_scheme(
-        &scheme,
-        true,
-        &SUB_INTEL_GRAPHICS,
-        &INTEL_GRAPHICS_PLAN,
-        true,
-        true,
-        intel_v,
-    );
-    let r_amd = write_power_value_for_scheme(
-        &scheme,
-        true,
-        &SUB_SWITCHABLE_GRAPHICS,
-        &SWITCHABLE_GRAPHICS_SETTING,
-        true,
-        true,
-        amd_v,
-    );
-    if r_intel.is_err() && r_amd.is_err() {
-        return r_intel;
-    }
-    if scheme == presets::BALANCED {
-        presets::guard::manual_ac_change()?;
-    }
-    let canonical = decode_igpu_mode(Some(intel_v), Some(amd_v));
-    let _ = registry::write_hkcu_string(H_SUPER_KEY, "Power.IgpuMode", Some(canonical));
-    Ok(())
-}
-
 pub fn read_adaptive_brightness() -> bool {
     let dc = !win32::get_power_state().plugged_in;
     read_power_value(&SUB_VIDEO, &ADAPTBRIGHT, dc).unwrap_or(0) != 0
@@ -1115,7 +992,7 @@ pub fn set_adaptive_brightness(enabled: bool) -> Result<(), String> {
 
 static SAVER_RETRY: AtomicBool = AtomicBool::new(false);
 
-pub fn set_auto_saver(enabled: bool, disable_turbo: bool, dim_delta: u32) -> Result<(), String> {
+pub fn set_auto_saver(enabled: bool, dim_delta: u32) -> Result<(), String> {
     let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dim = match dim_delta {
         0 => 0,
@@ -1124,13 +1001,8 @@ pub fn set_auto_saver(enabled: bool, disable_turbo: bool, dim_delta: u32) -> Res
         _ => 30,
     };
     registry::write_hkcu_flag(H_SUPER_KEY, "Power.AutoSaverEnabled", Some(enabled))?;
-    registry::write_hkcu_flag(
-        H_SUPER_KEY,
-        "Power.AutoSaverDisableTurbo",
-        Some(disable_turbo),
-    )?;
     registry::write_hkcu_dword(H_SUPER_KEY, "Power.AutoSaverDimDelta", Some(dim))?;
-    sync_auto_saver_locked(win32::get_power_state().plugged_in, true)
+    sync_auto_saver_locked(win32::get_power_state().plugged_in)
 }
 
 fn dimmed_level(previous: u8, delta: u32) -> u8 {
@@ -1210,23 +1082,9 @@ fn sync_brightness_with(
     Ok(())
 }
 
-fn sync_auto_saver_locked(plugged_in: bool, force_turbo: bool) -> Result<(), String> {
-    // The Turbo coordinator owns retries of scheme writes. Keep WMI retries independent
-    // so a transient brightness failure cannot repeatedly apply a game profile.
+fn sync_auto_saver_locked(plugged_in: bool) -> Result<(), String> {
     SAVER_RETRY.store(true, Ordering::SeqCst);
-    if force_turbo {
-        TURBO_RECONCILE_PENDING.store(true, Ordering::SeqCst);
-    }
     let active = !plugged_in && saver_flag("Power.AutoSaverEnabled", false)?;
-    let changed = active != saver_flag("Power.AutoSaverActive", false)?;
-    if changed {
-        registry::write_hkcu_flag(H_SUPER_KEY, "Power.AutoSaverActive", Some(active))?;
-    }
-    let turbo_result = if force_turbo || changed {
-        reconcile_effective_turbo_locked()
-    } else {
-        Ok(())
-    };
     let delta = if active {
         registry::try_read_hkcu_dword(H_SUPER_KEY, "Power.AutoSaverDimDelta")?.unwrap_or(20)
     } else {
@@ -1234,53 +1092,52 @@ fn sync_auto_saver_locked(plugged_in: bool, force_turbo: bool) -> Result<(), Str
     };
     sync_brightness(delta)?;
     SAVER_RETRY.store(false, Ordering::SeqCst);
-    turbo_result
+    Ok(())
 }
 
-fn sync_auto_saver(plugged_in: bool, force_turbo: bool) {
+pub fn restore_for_uninstall() -> Result<(), String> {
     let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(e) = sync_auto_saver_locked(plugged_in, force_turbo) {
+    match (
+        reconcile_effective_turbo_locked(),
+        sync_auto_saver_locked(true),
+    ) {
+        (Err(turbo), Err(brightness)) => Err(format!("Turbo: {turbo}; brightness: {brightness}")),
+        (turbo, brightness) => turbo.and(brightness),
+    }
+}
+
+pub fn reconcile_on_startup(plugged_in: bool) {
+    {
+        let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = reconcile_effective_turbo_locked() {
+            crate::maintenance::logger::warn(&error);
+        }
+    }
+    handle_power_source_change(plugged_in);
+}
+
+pub fn handle_power_source_change(plugged_in: bool) {
+    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = sync_auto_saver_locked(plugged_in) {
         crate::maintenance::logger::warn(&format!("Auto-Saver reconciliation deferred: {e}"));
     }
 }
 
-/// The tray has exited. Restore every saved scheme and any dimmed display even
-/// on battery, without changing the user's preference for the next install.
-pub fn restore_for_uninstall() -> Result<(), String> {
-    let _guard = TURBO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    sync_auto_saver_locked(true, true)
-}
-
-pub fn reconcile_on_startup(plugged_in: bool) {
-    sync_auto_saver(plugged_in, true);
-}
-
-pub fn handle_power_source_change(plugged_in: bool) {
-    sync_auto_saver(plugged_in, false);
-}
-
 pub fn retry_auto_saver_if_needed() {
     if SAVER_RETRY.load(Ordering::SeqCst) {
-        sync_auto_saver(win32::get_power_state().plugged_in, false);
+        handle_power_source_change(win32::get_power_state().plugged_in);
     }
 }
 
 pub fn read_state() -> PowerTuningState {
     PowerTuningState {
-        ac_presets: presets::available(),
-        guarded_preset: presets::guard::target().unwrap_or_default(),
-        turbo_mode: read_turbo_mode(),
-        igpu_mode: read_igpu_mode(),
+        current: presets::current(),
         adaptive_brightness: read_adaptive_brightness(),
         sleep_hibernate_dc_secs: read_sleep_hibernate_dc_secs(),
-        battery_saver_threshold: read_battery_saver_threshold(),
+        battery_saver_threshold: read_power_value(&SUB_ENERGYSAVER, &ESBATTTHRESHOLD, true)
+            .filter(|&percent| percent <= 100),
         auto_saver_enabled: registry::read_hkcu_flag(H_SUPER_KEY, "Power.AutoSaverEnabled")
             .unwrap_or(false),
-        auto_saver_disable_turbo: registry::read_hkcu_flag(
-            H_SUPER_KEY,
-            "Power.AutoSaverDisableTurbo",
-        )
-        .unwrap_or(true),
         auto_saver_dim_delta: registry::read_hkcu_dword(H_SUPER_KEY, "Power.AutoSaverDimDelta")
             .unwrap_or(20),
     }
@@ -1425,132 +1282,33 @@ mod tests {
     }
 
     #[test]
-    fn resolves_interleaved_app_profile_and_auto_saver_without_corrupting_baseline() {
-        let full = TurboSide::from(encode_turbo_mode("full").unwrap());
-        let efficient = TurboSide::from(encode_turbo_mode("efficient").unwrap());
-        let gaming_pair = encode_turbo_mode("gaming").unwrap();
-        let gaming = TurboSide::from(gaming_pair);
-        let off = TurboSide::from(encode_turbo_mode("off").unwrap());
-
-        // Order 1: Game on AC -> Unplug -> Exit Game -> Plug in AC => must restore (Full, Efficient)
-        let mut schemes = BTreeMap::from([("A".to_string(), (full, efficient))]);
-        let mut c1 = TurboCoordinator {
-            auto_saver_disable_turbo: true,
-            ..Default::default()
-        };
-        c1.app_profile_override = Some(gaming_pair);
-        c1.reconcile_all(
-            Some("A"),
-            schemes.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes["A"], (gaming, gaming));
-
-        c1.auto_saver_active = true;
-        c1.reconcile_all(
-            Some("A"),
-            schemes.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes["A"], (gaming, gaming));
-
-        c1.app_profile_override = None;
-        c1.reconcile_all(
-            Some("A"),
-            schemes.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes["A"], (full, off));
-        assert!(c1.baselines.contains_key("A"));
-
-        c1.auto_saver_active = false;
-        c1.reconcile_all(
-            Some("A"),
-            schemes.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes["A"], (full, efficient));
-        assert!(c1.baselines.is_empty());
-
-        // Order 2: Unplug -> Open Game -> Plug in AC -> Exit Game => must restore (Full, Efficient)
-        let mut schemes2 = BTreeMap::from([("A".to_string(), (full, efficient))]);
-        let mut c2 = TurboCoordinator {
-            auto_saver_disable_turbo: true,
-            ..Default::default()
-        };
-        c2.auto_saver_active = true;
-        c2.reconcile_all(
-            Some("A"),
-            schemes2.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes2.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes2["A"], (full, off));
-
-        c2.app_profile_override = Some(gaming_pair);
-        c2.reconcile_all(
-            Some("A"),
-            schemes2.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes2.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes2["A"], (gaming, gaming));
-
-        c2.auto_saver_active = false;
-        c2.reconcile_all(
-            Some("A"),
-            schemes2.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes2.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes2["A"], (gaming, gaming));
-        assert!(c2.baselines.contains_key("A"));
-
-        c2.app_profile_override = None;
-        c2.reconcile_all(
-            Some("A"),
-            schemes2.get("A").copied(),
-            |_| Ok(()),
-            |s, ac, dc| {
-                schemes2.insert(s.to_string(), (ac, dc));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(schemes2["A"], (full, efficient));
-        assert!(c2.baselines.is_empty());
+    fn repeating_a_temporary_profile_preserves_both_original_sides() {
+        let original = (TurboSide::uniform(2, 0), TurboSide::uniform(3, 2800));
+        let mut live = original;
+        let mut coord = TurboCoordinator::default();
+        for target in [Some((2, 3600)), Some((2, 3600)), None] {
+            coord.app_profile_override = target;
+            coord
+                .reconcile_all(
+                    Some("A"),
+                    Some(live),
+                    |_| Ok(()),
+                    |_, ac, dc| {
+                        live = (ac, dc);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            if target.is_some() {
+                assert_eq!(coord.baselines["A"], original);
+                assert_eq!(
+                    live,
+                    (TurboSide::uniform(2, 3600), TurboSide::uniform(2, 3600))
+                );
+            }
+        }
+        assert_eq!(live, original);
+        assert!(coord.baselines.is_empty());
     }
 
     #[test]
@@ -1605,8 +1363,6 @@ mod tests {
         let mut after_restart = TurboCoordinator {
             baselines: BTreeMap::from([("A".to_string(), (full, efficient))]),
             app_profile_override: None,
-            auto_saver_active: false,
-            auto_saver_disable_turbo: false,
         };
         // First attempt fails -> baseline must stay persisted for retry!
         let err =
@@ -1711,8 +1467,6 @@ mod tests {
         let mut coord_121 = TurboCoordinator {
             baselines: v121.baselines,
             app_profile_override: None,
-            auto_saver_active: false,
-            auto_saver_disable_turbo: true,
         };
         coord_121
             .reconcile_all(
@@ -1953,7 +1707,7 @@ mod tests {
 
         // Lift failure -> same-scheme check on "A" restores DC to (4, 2700) and clears BaseTurboMap!
         fail = FailMode::None;
-        let has_work = coord.has_any_overlay() || !coord.baselines.is_empty();
+        let has_work = coord.app_profile_override.is_some() || !coord.baselines.is_empty();
         assert!(reconcile_scheme_change_with(
             &mut last,
             &mut pending,
@@ -1974,7 +1728,7 @@ mod tests {
 
         // Subsequent check on same scheme "A" performs ZERO writes!
         let writes_after_recovery = writes;
-        let has_work_now = coord.has_any_overlay() || !coord.baselines.is_empty();
+        let has_work_now = coord.app_profile_override.is_some() || !coord.baselines.is_empty();
         assert!(!reconcile_scheme_change_with(
             &mut last,
             &mut pending,
@@ -2063,7 +1817,6 @@ mod tests {
         ));
         assert_eq!(writes, writes_after_2b);
 
-        // --- Scenario 3: Pending retry respects newer Auto-Saver state instead of overwriting it ---
         apply_app_profile_override_with(&mut slot, Some(gaming_pair), &mut pending, |ov| {
             coord.app_profile_override = ov;
             coord.reconcile_all(
@@ -2089,9 +1842,6 @@ mod tests {
         );
         assert!(pending);
 
-        // User unplugs charger -> Auto-Saver activates before retry runs
-        coord.auto_saver_active = true;
-        coord.auto_saver_disable_turbo = true;
         fail = FailMode::None;
         assert!(reconcile_scheme_change_with(
             &mut last,
@@ -2107,9 +1857,8 @@ mod tests {
                 )
             },
         ));
-        // AC returned to Full, DC honors newer Auto-Saver (0,0), baseline kept until Auto-Saver ends
-        assert_eq!(schemes["A"], (full, TurboSide::uniform(0, 0)));
-        assert!(coord.baselines.contains_key("A"));
+        assert_eq!(schemes["A"], (full, dc_base));
+        assert!(coord.baselines.is_empty());
         assert!(!pending);
     }
 
@@ -2312,14 +2061,12 @@ mod tests {
         let legacy_coord = TurboCoordinator {
             baselines: decoded_legacy,
             app_profile_override: None,
-            auto_saver_active: true,
-            auto_saver_disable_turbo: true,
         };
         assert_eq!(
             legacy_coord.effective_for(&guid),
             Some((
                 TurboSide::legacy_class0(2, 0),
-                TurboSide::legacy_class0(0, 0),
+                TurboSide::legacy_class0(4, 2700),
             ))
         );
 

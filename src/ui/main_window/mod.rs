@@ -1,8 +1,10 @@
 mod home;
 mod input_display;
 mod metrics;
+mod power;
 mod power_cooling;
 mod refresh;
+mod saver_threshold;
 mod system_tools;
 
 use crate::features::{
@@ -126,16 +128,14 @@ pub enum MainMsg {
     EnableDpsAndRetryReport,
     EnableDpsRetryDone(Result<(), String>),
     // Power tuning (CPU Turbo Boost, S0->S4 sleep, Battery Saver, Battery Auto-Saver)
-    CpuTurboMode(&'static str),
-    AcPreset(crate::features::power_tuning::presets::Preset),
-    TogglePresetGuard(bool),
-    IgpuMode(&'static str),
-    TogglePowerUnlock(bool),
+    PowerChange(
+        crate::features::power_tuning::presets::Source,
+        crate::features::power_tuning::presets::Change<'static>,
+    ),
     ToggleAdaptiveBrightness(bool),
     SleepHibernateDc(u32),
     BatterySaverThreshold(u32),
     ToggleAutoSaver(bool),
-    ToggleAutoSaverTurbo(bool),
     AutoSaverDimDelta(u32),
     // App Auto-Profiles
     ToggleAppProfiles(bool),
@@ -146,6 +146,7 @@ pub enum MainMsg {
     RunFanDiagnostics,
     FanDiagnosticsDone(crate::features::fan_diagnostics::FanDiagnosticsReport),
     ApplyFanDiagFix(String),
+    FanFixDone(Result<(), String>),
     // Keyboard
     KbLight(&'static str),
     KbTimeout(&'static str),
@@ -217,7 +218,6 @@ pub enum MainMsg {
     ResetIccProfile,
     // Power mode
     PerfMode(&'static str),
-    WinPowerMode(&'static str),
     // Graphics (GPU MUX)
     GpuMode(&'static str),
     GpuModeDone(Result<bool, String>),
@@ -539,16 +539,10 @@ impl Component for MainWindow {
             | MainMsg::EnableDpsAndRetryReport
             | MainMsg::EnableDpsRetryDone(_)
             | MainMsg::PerfMode(_)
-            | MainMsg::WinPowerMode(_)
-            | MainMsg::TogglePowerUnlock(_)
-            | MainMsg::IgpuMode(_)
-            | MainMsg::CpuTurboMode(_)
-            | MainMsg::AcPreset(_)
-            | MainMsg::TogglePresetGuard(_)
+            | MainMsg::PowerChange(..)
             | MainMsg::SleepHibernateDc(_)
             | MainMsg::BatterySaverThreshold(_)
             | MainMsg::ToggleAutoSaver(_)
-            | MainMsg::ToggleAutoSaverTurbo(_)
             | MainMsg::AutoSaverDimDelta(_)
             | MainMsg::ToggleAppProfiles(_)
             | MainMsg::AddAppProfile
@@ -562,6 +556,7 @@ impl Component for MainWindow {
             | MainMsg::RunFanDiagnostics
             | MainMsg::FanDiagnosticsDone(_)
             | MainMsg::ApplyFanDiagFix(_)
+            | MainMsg::FanFixDone(_)
             | MainMsg::GpuMode(_)
             | MainMsg::GpuModeDone(_)
             | MainMsg::GpuOcClocks { .. }
@@ -1029,7 +1024,7 @@ fn page_description(page: &str) -> Option<String> {
         "touchpad" => "Vibration, press sensitivity, edge gestures and knuckle screenshot.",
         "audio" => "Spatial or stereo sound from the speakers.",
         "display" => "Refresh rate and colors of the built-in screen.",
-        "performance" => "Windows power mode and laptop performance mode (Fn+P).",
+        "performance" => "Power presets, custom settings and app profiles.",
         "cooling" => "Turbo fan speed and custom temperature-to-fan curve.",
         "gpu" => "Switch between hybrid, smart, integrated and discrete GPU modes.",
         "metrics" => "Live CPU, fan, power and GPU charts without waking a sleeping dGPU.",
